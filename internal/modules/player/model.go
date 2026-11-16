@@ -1,0 +1,116 @@
+// Package player owns the players collection: the pool an auction sells from.
+package player
+
+import (
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
+)
+
+// Statuses.
+const (
+	StatusUpcoming = "upcoming"
+	StatusOnBlock  = "onBlock"
+	StatusSold     = "sold"
+	StatusUnsold   = "unsold"
+)
+
+// Stats are career numbers shown on the player card.
+type Stats struct {
+	Matches    int     `bson:"matches" json:"matches"`
+	Runs       int     `bson:"runs" json:"runs"`
+	Wickets    int     `bson:"wickets" json:"wickets"`
+	StrikeRate float64 `bson:"strikeRate" json:"strikeRate"`
+}
+
+// Sale is present only while the player is sold.
+type Sale struct {
+	TeamID bson.ObjectID `bson:"teamId" json:"teamId"`
+	LotID  bson.ObjectID `bson:"lotId" json:"lotId"`
+	Price  money.Cr      `bson:"price" json:"price"`
+	SoldAt time.Time     `bson:"soldAt" json:"soldAt"`
+}
+
+// Player is one auctionable player (spec 5.1).
+type Player struct {
+	ID           bson.ObjectID  `bson:"_id" json:"id"`
+	AuctionID    bson.ObjectID  `bson:"auctionId" json:"auctionId"`
+	Number       int            `bson:"number" json:"number"`
+	Name         string         `bson:"name" json:"name"`
+	NameLower    string         `bson:"nameLower" json:"-"`
+	Country      string         `bson:"country" json:"country"`
+	Overseas     bool           `bson:"overseas" json:"overseas"`
+	Role         cricket.Role   `bson:"role" json:"role"`
+	BattingStyle string         `bson:"battingStyle" json:"battingStyle"`
+	BowlingStyle string         `bson:"bowlingStyle" json:"bowlingStyle"`
+	BasePrice    money.Cr       `bson:"basePrice" json:"basePrice"`
+	Set          string         `bson:"set" json:"set"`
+	RealTeam     string         `bson:"realTeam" json:"realTeam"`
+	Stats        Stats          `bson:"stats" json:"stats"`
+	PhotoURL     string         `bson:"photoUrl" json:"photoUrl"`
+	UserID       *bson.ObjectID `bson:"userId,omitempty" json:"userId"`
+	CricbuzzName string         `bson:"cricbuzzName" json:"cricbuzzName"`
+	Status       string         `bson:"status" json:"status"`
+	Sale         *Sale          `bson:"sale,omitempty" json:"sale"`
+	Version      int64          `bson:"version" json:"version"`
+	CreatedAt    time.Time      `bson:"createdAt" json:"createdAt"`
+	UpdatedAt    time.Time      `bson:"updatedAt" json:"updatedAt"`
+}
+
+// PlayerSummary is the squad-view projection of a player sold to a team.
+type PlayerSummary struct {
+	ID       bson.ObjectID `json:"id"`
+	Number   int           `json:"number"`
+	Name     string        `json:"name"`
+	Role     cricket.Role  `json:"role"`
+	Overseas bool          `json:"overseas"`
+	PhotoURL string        `json:"photoUrl"`
+	Price    money.Cr      `json:"price"`
+}
+
+// Input is the data for a new player. BasePrice nil means the auction default.
+type Input struct {
+	Name         string
+	Role         string
+	Country      string
+	Overseas     bool
+	BasePrice    *money.Cr
+	Set          string
+	RealTeam     string
+	BattingStyle string
+	BowlingStyle string
+	CricbuzzName string
+	PhotoURL     string
+	Stats        Stats
+}
+
+// Patch is a partial update guarded by Version; nil fields are left alone.
+type Patch struct {
+	Version      int64
+	Name         *string
+	Role         *string
+	Country      *string
+	Overseas     *bool
+	BasePrice    *money.Cr
+	Set          *string
+	RealTeam     *string
+	BattingStyle *string
+	BowlingStyle *string
+	CricbuzzName *string
+	PhotoURL     *string
+	Stats        *Stats
+}
+
+// Filter narrows a player listing. After is the last number of the previous page.
+type Filter struct {
+	Status string
+	Role   string
+	Set    string
+	TeamID *bson.ObjectID
+	Q      string
+	After  int
+	Limit  int
+}

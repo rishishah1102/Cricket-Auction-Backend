@@ -1,0 +1,494 @@
+package player
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.uber.org/zap"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
+)
+
+const (
+	defaultLimit = 50
+	maxLimit     = 100
+	maxCreateTry = 5
+)
+
+// Consumer-declared dependencies.
+
+// AuctionAPI is the part of the auction service players use.
+type AuctionAPI interface {
+	Get(ctx context.Context, auctionID bson.ObjectID) (auction.Auction, error)
+	IncCounts(ctx context.Context, auctionID bson.ObjectID, deltas map[string]int) error
+}
+
+// SquadChanger applies a sale or release to a team: the purse spent and the
+// squad counts. sign is +1 for a sale and -1 for a release. It is implemented
+// by the team service and must run with the caller's transaction context.
+type SquadChanger interface {
+	ApplySquadChange(ctx context.Context, auctionID, teamID bson.ObjectID, spentDelta money.Cr, role cricket.Role, overseas bool, sign int) error
+}
+
+// Deps are the collaborators of the player service. A nil Squad falls back to
+// a no-op until the team module is wired in.
+type Deps struct {
+	Client   *mongo.Client
+	DB       *mongo.Database
+	Auctions AuctionAPI
+	Users    *user.Service
+	Activity *activity.Repo
+	Squad    SquadChanger
+}
+
+type noopSquad struct{}
+
+func (noopSquad) ApplySquadChange(ctx context.Context, auctionID, teamID bson.ObjectID, spentDelta money.Cr, role cricket.Role, overseas bool, sign int) error {
+	logx.From(ctx).Debug("squad change (no-op)",
+		zap.String("auctionId", auctionID.Hex()), zap.String("teamId", teamID.Hex()),
+		zap.Int64("spentDelta", int64(spentDelta)), zap.String("role", string(role)),
+		zap.Bool("overseas", overseas), zap.Int("sign", sign))
+	return nil
+}
+
+// Service holds player business rules.
+type Service struct {
+	client   *mongo.Client
+	repo     *repo
+	auctions AuctionAPI
+	users    *user.Service
+	act      *activity.Repo
+	squad    SquadChanger
+}
+
+// NewService builds the player service.
+func NewService(d Deps) *Service {
+	s := &Service{client: d.Client, repo: newRepo(d.DB), auctions: d.Auctions, users: d.Users, act: d.Activity, squad: d.Squad}
+	if s.squad == nil {
+		s.squad = noopSquad{}
+	}
+	return s
+}
+
+func (s *Service) record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
+	if s.act == nil {
+		return
+	}
+	if data == nil {
+		data = bson.M{}
+	}
+	if u, err := s.users.Get(ctx, actorID); err == nil && u.Name != "" {
+		data["actorName"] = u.Name
+	}
+	s.act.Record(ctx, auctionID, actorID, typ, data)
+}
+
+// inTx runs fn in the caller's transaction when ctx has one, else in a new one.
+func (s *Service) inTx(ctx context.Context, fn func(ctx context.Context) error) error {
+	if mongo.SessionFromContext(ctx) != nil {
+		return fn(ctx)
+	}
+	return mongox.WithTx(ctx, s.client, fn)
+}
+
+func validImageURL(raw string) bool {
+	if len(raw) > 500 {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
+func validName(name string) bool {
+	n := utf8.RuneCountInString(name)
+	return n >= 2 && n <= 100
+}
+
+func validStatus(s string) bool {
+	switch s {
+	case StatusUpcoming, StatusOnBlock, StatusSold, StatusUnsold:
+		return true
+	}
+	return false
+}
+
+// insertNext inserts p with the next free number. It first bumps the auction
+// counts, which takes the auction document's write lock and so serialises
+// concurrent inserts; the number is then max+1. Call it inside a transaction.
+func (s *Service) insertNext(ctx context.Context, p *Player) error {
+	if err := s.auctions.IncCounts(ctx, p.AuctionID, map[string]int{"players": 1}); err != nil {
+		return err
+	}
+	max, err := s.repo.maxNumber(ctx, p.AuctionID)
+	if err != nil {
+		return err
+	}
+	p.Number = max + 1
+	return s.repo.insert(ctx, *p)
+}
+
+// Create adds a player to the auction with the next number.
+func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, in Input) (Player, error) {
+	fields := map[string]string{}
+	name := strings.TrimSpace(in.Name)
+	if !validName(name) {
+		fields["name"] = "must be 2 to 100 characters"
+	}
+	role, ok := cricket.ParseRole(in.Role)
+	if !ok {
+		fields["role"] = "must be one of: batter, bowler, allrounder, keeper"
+	}
+	if in.PhotoURL != "" && !validImageURL(in.PhotoURL) {
+		fields["photoUrl"] = "must be an https URL"
+	}
+	if len(fields) > 0 {
+		return Player{}, apperr.Validation(fields)
+	}
+	a, err := s.auctions.Get(ctx, auctionID)
+	if err != nil {
+		return Player{}, err
+	}
+	base := a.Rules.BasePrice
+	if in.BasePrice != nil {
+		base = *in.BasePrice
+	}
+
+	now := mongox.Now()
+	var p Player
+	for attempt := 0; attempt < maxCreateTry; attempt++ {
+		p = Player{
+			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, NameLower: strings.ToLower(name),
+			Country: in.Country, Overseas: in.Overseas, Role: role,
+			BattingStyle: in.BattingStyle, BowlingStyle: in.BowlingStyle, BasePrice: base,
+			Set: in.Set, RealTeam: in.RealTeam, Stats: in.Stats, PhotoURL: in.PhotoURL,
+			CricbuzzName: in.CricbuzzName, Status: StatusUpcoming, Version: 1, CreatedAt: now, UpdatedAt: now,
+		}
+		err = mongox.WithTx(ctx, s.client, func(ctx context.Context) error { return s.insertNext(ctx, &p) })
+		if err == nil {
+			s.record(ctx, auctionID, actorID, activity.TypePlayerCreated, bson.M{"name": p.Name, "number": p.Number})
+			return p, nil
+		}
+		if !mongox.IsDuplicateKey(err) {
+			return Player{}, apperr.As(err)
+		}
+	}
+	return Player{}, apperr.Internal(errors.New("could not allocate a player number"))
+}
+
+// List returns one page of players by number; next is the cursor for the
+// following page, empty when the page was not full.
+func (s *Service) List(ctx context.Context, auctionID bson.ObjectID, f Filter) ([]Player, string, error) {
+	fields := map[string]string{}
+	if f.Status != "" && !validStatus(f.Status) {
+		fields["status"] = "must be one of: upcoming, onBlock, sold, unsold"
+	}
+	if f.Role != "" {
+		if r, ok := cricket.ParseRole(f.Role); ok {
+			f.Role = string(r)
+		} else {
+			fields["role"] = "must be one of: batter, bowler, allrounder, keeper"
+		}
+	}
+	if f.After < 0 {
+		fields["after"] = "must be zero or more"
+	}
+	if f.Limit < 0 {
+		fields["limit"] = "must be zero or more"
+	}
+	if len(fields) > 0 {
+		return nil, "", apperr.Validation(fields)
+	}
+	if f.Limit == 0 {
+		f.Limit = defaultLimit
+	}
+	if f.Limit > maxLimit {
+		f.Limit = maxLimit
+	}
+	f.Q = strings.ToLower(strings.TrimSpace(f.Q))
+	list, err := s.repo.list(ctx, auctionID, f)
+	if err != nil {
+		return nil, "", apperr.Internal(err)
+	}
+	next := ""
+	if len(list) == f.Limit {
+		next = strconv.Itoa(list[len(list)-1].Number)
+	}
+	return list, next, nil
+}
+
+// Get returns one player.
+func (s *Service) Get(ctx context.Context, auctionID, playerID bson.ObjectID) (Player, error) {
+	return s.repo.get(ctx, auctionID, playerID)
+}
+
+// Update applies the non-nil fields of patch when patch.Version is current.
+func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.ObjectID, patch Patch) (Player, error) {
+	fields := map[string]string{}
+	set := bson.D{}
+	restricted := false
+	add := func(k string, v any) { set = append(set, bson.E{Key: k, Value: v}) }
+
+	if patch.Name != nil {
+		name := strings.TrimSpace(*patch.Name)
+		if !validName(name) {
+			fields["name"] = "must be 2 to 100 characters"
+		} else {
+			add("name", name)
+			add("nameLower", strings.ToLower(name))
+		}
+	}
+	var newRole cricket.Role
+	if patch.Role != nil {
+		r, ok := cricket.ParseRole(*patch.Role)
+		if !ok {
+			fields["role"] = "must be one of: batter, bowler, allrounder, keeper"
+		} else {
+			newRole = r
+		}
+	}
+	if patch.PhotoURL != nil && *patch.PhotoURL != "" && !validImageURL(*patch.PhotoURL) {
+		fields["photoUrl"] = "must be an https URL"
+	}
+	if len(fields) > 0 {
+		return Player{}, apperr.Validation(fields)
+	}
+
+	cur, err := s.repo.get(ctx, auctionID, playerID)
+	if err != nil {
+		return Player{}, err
+	}
+	if cur.Version != patch.Version {
+		return Player{}, apperr.Conflict("")
+	}
+	if patch.Role != nil {
+		if newRole != cur.Role {
+			restricted = true
+			if cur.Status == StatusSold {
+				fields["role"] = "cannot change while the player is sold"
+			}
+		}
+		add("role", newRole)
+	}
+	if patch.Overseas != nil {
+		if *patch.Overseas != cur.Overseas {
+			restricted = true
+			if cur.Status == StatusSold {
+				fields["overseas"] = "cannot change while the player is sold"
+			}
+		}
+		add("overseas", *patch.Overseas)
+	}
+	if patch.BasePrice != nil {
+		if *patch.BasePrice != cur.BasePrice {
+			restricted = true
+			if cur.Status == StatusSold {
+				fields["basePrice"] = "cannot change while the player is sold"
+			}
+		}
+		add("basePrice", *patch.BasePrice)
+	}
+	if len(fields) > 0 {
+		return Player{}, apperr.Validation(fields)
+	}
+	if patch.Country != nil {
+		add("country", *patch.Country)
+	}
+	if patch.Set != nil {
+		add("set", *patch.Set)
+	}
+	if patch.RealTeam != nil {
+		add("realTeam", *patch.RealTeam)
+	}
+	if patch.BattingStyle != nil {
+		add("battingStyle", *patch.BattingStyle)
+	}
+	if patch.BowlingStyle != nil {
+		add("bowlingStyle", *patch.BowlingStyle)
+	}
+	if patch.CricbuzzName != nil {
+		add("cricbuzzName", *patch.CricbuzzName)
+	}
+	if patch.PhotoURL != nil {
+		add("photoUrl", *patch.PhotoURL)
+	}
+	if patch.Stats != nil {
+		add("stats", *patch.Stats)
+	}
+	if len(set) == 0 {
+		return cur, nil
+	}
+	out, err := s.repo.updateVersioned(ctx, auctionID, playerID, patch.Version, set, restricted)
+	if errors.Is(err, errVersion) {
+		return Player{}, apperr.Conflict("")
+	}
+	if err != nil {
+		return Player{}, apperr.Internal(err)
+	}
+	s.record(ctx, auctionID, actorID, activity.TypePlayerUpdated, bson.M{"name": out.Name, "number": out.Number})
+	return out, nil
+}
+
+// Delete removes a player that is not sold or on the block.
+func (s *Service) Delete(ctx context.Context, actorID, auctionID, playerID bson.ObjectID) error {
+	var gone Player
+	err := mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+		p, ok, err := s.repo.deleteIdle(ctx, auctionID, playerID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			cur, err := s.repo.get(ctx, auctionID, playerID)
+			if err != nil {
+				return err
+			}
+			if cur.Status == StatusSold {
+				return apperr.Conflict("Release this player before deleting.")
+			}
+			return apperr.Conflict("This player is on the block right now.")
+		}
+		gone = p
+		deltas := map[string]int{"players": -1}
+		if p.Status == StatusUnsold {
+			deltas["unsold"] = -1
+		}
+		return s.auctions.IncCounts(ctx, auctionID, deltas)
+	})
+	if err != nil {
+		return apperr.As(err)
+	}
+	s.record(ctx, auctionID, actorID, activity.TypePlayerDeleted, bson.M{"name": gone.Name, "number": gone.Number})
+	return nil
+}
+
+// Release undoes a sale: the player goes back to upcoming, the team's purse
+// and squad are restored and the sold count drops.
+func (s *Service) Release(ctx context.Context, actorID, auctionID, playerID bson.ObjectID) (Player, error) {
+	var out Player
+	err := mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+		before, ok, err := s.repo.unsell(ctx, auctionID, playerID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			if _, err := s.repo.get(ctx, auctionID, playerID); err != nil {
+				return err
+			}
+			return apperr.Conflict("Only sold players can be released.")
+		}
+		if before.Sale == nil {
+			return apperr.Internal(errors.New("sold player has no sale"))
+		}
+		if err := s.squad.ApplySquadChange(ctx, auctionID, before.Sale.TeamID, -before.Sale.Price, before.Role, before.Overseas, -1); err != nil {
+			return err
+		}
+		if err := s.auctions.IncCounts(ctx, auctionID, map[string]int{"sold": -1}); err != nil {
+			return err
+		}
+		out = before
+		out.Status, out.Sale = StatusUpcoming, nil
+		out.Version++
+		return nil
+	})
+	if err != nil {
+		return Player{}, apperr.As(err)
+	}
+	s.record(ctx, auctionID, actorID, activity.TypePlayerReleased, bson.M{"name": out.Name, "number": out.Number})
+	return out, nil
+}
+
+// ListByTeam returns the players sold to a team (the team module's SquadReader).
+func (s *Service) ListByTeam(ctx context.Context, auctionID, teamID bson.ObjectID) ([]PlayerSummary, error) {
+	ps, err := s.repo.listByTeam(ctx, auctionID, teamID)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	out := make([]PlayerSummary, 0, len(ps))
+	for _, p := range ps {
+		sum := PlayerSummary{ID: p.ID, Number: p.Number, Name: p.Name, Role: p.Role, Overseas: p.Overseas, PhotoURL: p.PhotoURL}
+		if p.Sale != nil {
+			sum.Price = p.Sale.Price
+		}
+		out = append(out, sum)
+	}
+	return out, nil
+}
+
+// CountOverseas counts the auction's overseas players (used by the live hub).
+func (s *Service) CountOverseas(ctx context.Context, auctionID bson.ObjectID) (int, error) {
+	n, err := s.repo.countOverseas(ctx, auctionID)
+	if err != nil {
+		return 0, apperr.Internal(err)
+	}
+	return n, nil
+}
+
+// EnsureForMember idempotently creates the player linked to a local-auction
+// member. It joins the caller's transaction when there is one.
+func (s *Service) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, u user.User) error {
+	exists, err := s.repo.existsForUser(ctx, auctionID, u.ID)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	a, err := s.auctions.Get(ctx, auctionID)
+	if err != nil {
+		return err
+	}
+	name := strings.TrimSpace(u.Name)
+	if name == "" {
+		name, _, _ = strings.Cut(u.Email, "@")
+	}
+	role := cricket.Batter
+	if r, ok := cricket.ParseRole(u.Profile.Role); ok {
+		role = r
+	}
+	bowling := strings.TrimSpace(u.Profile.BowlingArm + " " + u.Profile.BowlingType)
+	uid := u.ID
+	now := mongox.Now()
+	return s.inTx(ctx, func(ctx context.Context) error {
+		p := Player{
+			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, NameLower: strings.ToLower(name),
+			Role: role, BattingStyle: u.Profile.BattingStyle, BowlingStyle: bowling,
+			BasePrice: a.Rules.BasePrice, PhotoURL: u.PhotoURL, UserID: &uid, Status: StatusUpcoming,
+			Version: 1, CreatedAt: now, UpdatedAt: now,
+		}
+		// Re-check inside the transaction: the auction write lock taken by
+		// insertNext serialises racing callers, and a retry sees the winner.
+		if err := s.auctions.IncCounts(ctx, auctionID, map[string]int{"players": 1}); err != nil {
+			return err
+		}
+		if exists, err := s.repo.existsForUser(ctx, auctionID, u.ID); err != nil || exists {
+			if exists {
+				// undo the count bump: the player already existed
+				return s.auctions.IncCounts(ctx, auctionID, map[string]int{"players": -1})
+			}
+			return err
+		}
+		max, err := s.repo.maxNumber(ctx, auctionID)
+		if err != nil {
+			return err
+		}
+		p.Number = max + 1
+		return s.repo.insert(ctx, p)
+	})
+}
+
+// DeleteByAuction removes every player of an auction (the auction cascade).
+func (s *Service) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID) error {
+	return s.repo.deleteByAuction(ctx, auctionID)
+}

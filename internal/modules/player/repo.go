@@ -1,0 +1,217 @@
+package player
+
+import (
+	"context"
+	"errors"
+	"regexp"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
+)
+
+const (
+	playersColl = "players"
+	opTimeout   = 5 * time.Second
+)
+
+// Indexes lists the indexes of the players collection.
+func Indexes() []mongox.IndexSpec {
+	return []mongox.IndexSpec{{
+		Collection: playersColl,
+		Models: []mongo.IndexModel{
+			{
+				Keys:    bson.D{{Key: "auctionId", Value: 1}, {Key: "number", Value: 1}},
+				Options: options.Index().SetUnique(true),
+			},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "status", Value: 1}, {Key: "number", Value: 1}}},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "sale.teamId", Value: 1}}},
+			{
+				Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "userId", Value: 1}},
+				Options: options.Index().SetUnique(true).SetPartialFilterExpression(
+					bson.D{{Key: "userId", Value: bson.D{{Key: "$exists", Value: true}}}}),
+			},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "nameLower", Value: 1}}},
+		},
+	}}
+}
+
+// errVersion signals a stale version on a guarded update.
+var errVersion = errors.New("player version mismatch")
+
+type repo struct{ c *mongo.Collection }
+
+func newRepo(db *mongo.Database) *repo { return &repo{c: db.Collection(playersColl)} }
+
+func idFilter(auctionID, id bson.ObjectID) bson.D {
+	return bson.D{{Key: "_id", Value: id}, {Key: "auctionId", Value: auctionID}}
+}
+
+func (r *repo) insert(ctx context.Context, p Player) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	_, err := r.c.InsertOne(ctx, p)
+	return err
+}
+
+// maxNumber returns the highest player number in the auction (0 when empty).
+func (r *repo) maxNumber(ctx context.Context, auctionID bson.ObjectID) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var p struct {
+		Number int `bson:"number"`
+	}
+	err := r.c.FindOne(ctx, bson.D{{Key: "auctionId", Value: auctionID}},
+		options.FindOne().SetSort(bson.D{{Key: "number", Value: -1}}).
+			SetProjection(bson.D{{Key: "number", Value: 1}})).Decode(&p)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return 0, nil
+	}
+	return p.Number, err
+}
+
+func (r *repo) get(ctx context.Context, auctionID, id bson.ObjectID) (Player, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var p Player
+	err := r.c.FindOne(ctx, idFilter(auctionID, id)).Decode(&p)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Player{}, apperr.NotFound("player")
+	}
+	if err != nil {
+		return Player{}, apperr.Internal(err)
+	}
+	return p, nil
+}
+
+func (r *repo) list(ctx context.Context, auctionID bson.ObjectID, f Filter) ([]Player, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	q := bson.D{{Key: "auctionId", Value: auctionID}}
+	if f.Status != "" {
+		q = append(q, bson.E{Key: "status", Value: f.Status})
+	}
+	if f.Role != "" {
+		q = append(q, bson.E{Key: "role", Value: f.Role})
+	}
+	if f.Set != "" {
+		q = append(q, bson.E{Key: "set", Value: f.Set})
+	}
+	if f.TeamID != nil {
+		q = append(q, bson.E{Key: "sale.teamId", Value: *f.TeamID})
+	}
+	if f.Q != "" {
+		q = append(q, bson.E{Key: "nameLower", Value: bson.D{{Key: "$regex", Value: "^" + regexp.QuoteMeta(f.Q)}}})
+	}
+	if f.After > 0 {
+		q = append(q, bson.E{Key: "number", Value: bson.D{{Key: "$gt", Value: f.After}}})
+	}
+	cur, err := r.c.Find(ctx, q, options.Find().SetSort(bson.D{{Key: "number", Value: 1}}).SetLimit(int64(f.Limit)))
+	if err != nil {
+		return nil, err
+	}
+	var out []Player
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// updateVersioned applies set and bumps version only when version matches.
+func (r *repo) updateVersioned(ctx context.Context, auctionID, id bson.ObjectID, version int64, set bson.D, notSold bool) (Player, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	set = append(set, bson.E{Key: "updatedAt", Value: mongox.Now()})
+	f := idFilter(auctionID, id)
+	f = append(f, bson.E{Key: "version", Value: version})
+	if notSold {
+		f = append(f, bson.E{Key: "status", Value: bson.D{{Key: "$ne", Value: StatusSold}}})
+	}
+	var p Player
+	err := r.c.FindOneAndUpdate(ctx, f,
+		bson.D{{Key: "$set", Value: set}, {Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}}},
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&p)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Player{}, errVersion
+	}
+	return p, err
+}
+
+// deleteIdle deletes the player unless it is sold or on the block, returning it.
+func (r *repo) deleteIdle(ctx context.Context, auctionID, id bson.ObjectID) (Player, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	f := idFilter(auctionID, id)
+	f = append(f, bson.E{Key: "status", Value: bson.D{{Key: "$in", Value: bson.A{StatusUpcoming, StatusUnsold}}}})
+	var p Player
+	err := r.c.FindOneAndDelete(ctx, f).Decode(&p)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Player{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+// unsell moves a sold player back to upcoming, returning the document as it was.
+func (r *repo) unsell(ctx context.Context, auctionID, id bson.ObjectID) (Player, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	f := idFilter(auctionID, id)
+	f = append(f, bson.E{Key: "status", Value: StatusSold})
+	var p Player
+	err := r.c.FindOneAndUpdate(ctx, f, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "status", Value: StatusUpcoming}, {Key: "updatedAt", Value: mongox.Now()}}},
+		{Key: "$unset", Value: bson.D{{Key: "sale", Value: ""}}},
+		{Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}},
+	}, options.FindOneAndUpdate().SetReturnDocument(options.Before)).Decode(&p)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Player{}, false, nil
+	}
+	return p, err == nil, err
+}
+
+// listByTeam returns the players sold to a team, by number.
+func (r *repo) listByTeam(ctx context.Context, auctionID, teamID bson.ObjectID) ([]Player, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	cur, err := r.c.Find(ctx,
+		bson.D{{Key: "auctionId", Value: auctionID}, {Key: "sale.teamId", Value: teamID}},
+		options.Find().SetSort(bson.D{{Key: "number", Value: 1}}).SetLimit(200).SetProjection(bson.D{
+			{Key: "number", Value: 1}, {Key: "name", Value: 1}, {Key: "role", Value: 1},
+			{Key: "overseas", Value: 1}, {Key: "photoUrl", Value: 1}, {Key: "sale", Value: 1},
+		}))
+	if err != nil {
+		return nil, err
+	}
+	var out []Player
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *repo) countOverseas(ctx context.Context, auctionID bson.ObjectID) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	n, err := r.c.CountDocuments(ctx, bson.D{{Key: "auctionId", Value: auctionID}, {Key: "overseas", Value: true}})
+	return int(n), err
+}
+
+func (r *repo) deleteByAuction(ctx context.Context, auctionID bson.ObjectID) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	_, err := r.c.DeleteMany(ctx, bson.D{{Key: "auctionId", Value: auctionID}})
+	return err
+}
+
+func (r *repo) existsForUser(ctx context.Context, auctionID, userID bson.ObjectID) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	n, err := r.c.CountDocuments(ctx,
+		bson.D{{Key: "auctionId", Value: auctionID}, {Key: "userId", Value: userID}},
+		options.Count().SetLimit(1))
+	return n > 0, err
+}

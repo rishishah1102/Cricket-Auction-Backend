@@ -1,0 +1,224 @@
+package player
+
+import (
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
+)
+
+type handler struct{ svc *Service }
+
+const decimalsMsg = "must be in crore with at most 2 decimals"
+
+// parseCr reads a crore amount; a bad amount is reported on its own field.
+func parseCr(n json.Number, key string, fields map[string]string) money.Cr {
+	s := n.String()
+	switch {
+	case s == "":
+		fields[key] = "is required"
+		return 0
+	case strings.HasPrefix(s, "-"):
+		fields[key] = "must be zero or more"
+		return 0
+	}
+	v, err := money.ParseCr(s)
+	if err != nil {
+		fields[key] = decimalsMsg
+	}
+	return v
+}
+
+type statsBody struct {
+	Matches    int     `json:"matches" binding:"min=0,max=100000"`
+	Runs       int     `json:"runs" binding:"min=0,max=1000000"`
+	Wickets    int     `json:"wickets" binding:"min=0,max=100000"`
+	StrikeRate float64 `json:"strikeRate" binding:"min=0,max=1000"`
+}
+
+func (s statsBody) stats() Stats {
+	return Stats{Matches: s.Matches, Runs: s.Runs, Wickets: s.Wickets, StrikeRate: s.StrikeRate}
+}
+
+type createBody struct {
+	Name         string       `json:"name" binding:"required,max=200"`
+	Role         string       `json:"role" binding:"required,max=30"`
+	Country      string       `json:"country" binding:"max=60"`
+	Overseas     bool         `json:"overseas"`
+	BasePrice    *json.Number `json:"basePrice"`
+	Set          string       `json:"set" binding:"max=40"`
+	RealTeam     string       `json:"realTeam" binding:"max=60"`
+	BattingStyle string       `json:"battingStyle" binding:"max=60"`
+	BowlingStyle string       `json:"bowlingStyle" binding:"max=60"`
+	CricbuzzName string       `json:"cricbuzzName" binding:"max=100"`
+	PhotoURL     string       `json:"photoUrl" binding:"max=500"`
+	Stats        statsBody    `json:"stats"`
+}
+
+func (h *handler) create(c *gin.Context) error {
+	var b createBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	in := Input{
+		Name: b.Name, Role: b.Role, Country: b.Country, Overseas: b.Overseas, Set: b.Set,
+		RealTeam: b.RealTeam, BattingStyle: b.BattingStyle, BowlingStyle: b.BowlingStyle,
+		CricbuzzName: b.CricbuzzName, PhotoURL: b.PhotoURL, Stats: b.Stats.stats(),
+	}
+	if b.BasePrice != nil {
+		fields := map[string]string{}
+		v := parseCr(*b.BasePrice, "basePrice", fields)
+		if len(fields) > 0 {
+			return apperr.Validation(fields)
+		}
+		in.BasePrice = &v
+	}
+	p, err := h.svc.Create(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), in)
+	if err != nil {
+		return err
+	}
+	respond.Created(c, p)
+	return nil
+}
+
+func playerID(c *gin.Context) (bson.ObjectID, error) {
+	id, err := bson.ObjectIDFromHex(c.Param("playerId"))
+	if err != nil {
+		return bson.ObjectID{}, apperr.NotFound("player")
+	}
+	return id, nil
+}
+
+func (h *handler) get(c *gin.Context) error {
+	id, err := playerID(c)
+	if err != nil {
+		return err
+	}
+	p, err := h.svc.Get(c.Request.Context(), auction.AuctionID(c), id)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, p)
+	return nil
+}
+
+func (h *handler) list(c *gin.Context) error {
+	fields := map[string]string{}
+	f := Filter{Status: c.Query("status"), Role: c.Query("role"), Set: c.Query("set"), Q: c.Query("q")}
+	if len(f.Q) > 100 {
+		fields["q"] = "must be at most 100 characters"
+	}
+	if raw := c.Query("teamId"); raw != "" {
+		id, err := bson.ObjectIDFromHex(raw)
+		if err != nil {
+			fields["teamId"] = "is not a valid id"
+		} else {
+			f.TeamID = &id
+		}
+	}
+	atoi := func(key string, dst *int) {
+		if raw := c.Query(key); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil {
+				fields[key] = "must be a whole number"
+				return
+			}
+			*dst = n
+		}
+	}
+	atoi("after", &f.After)
+	atoi("limit", &f.Limit)
+	if len(fields) > 0 {
+		return apperr.Validation(fields)
+	}
+	list, next, err := h.svc.List(c.Request.Context(), auction.AuctionID(c), f)
+	if err != nil {
+		return err
+	}
+	respond.List(c, list, next)
+	return nil
+}
+
+type patchBody struct {
+	Version      int64        `json:"version" binding:"required,min=1"`
+	Name         *string      `json:"name" binding:"omitempty,max=200"`
+	Role         *string      `json:"role" binding:"omitempty,max=30"`
+	Country      *string      `json:"country" binding:"omitempty,max=60"`
+	Overseas     *bool        `json:"overseas"`
+	BasePrice    *json.Number `json:"basePrice"`
+	Set          *string      `json:"set" binding:"omitempty,max=40"`
+	RealTeam     *string      `json:"realTeam" binding:"omitempty,max=60"`
+	BattingStyle *string      `json:"battingStyle" binding:"omitempty,max=60"`
+	BowlingStyle *string      `json:"bowlingStyle" binding:"omitempty,max=60"`
+	CricbuzzName *string      `json:"cricbuzzName" binding:"omitempty,max=100"`
+	PhotoURL     *string      `json:"photoUrl" binding:"omitempty,max=500"`
+	Stats        *statsBody   `json:"stats"`
+}
+
+func (h *handler) update(c *gin.Context) error {
+	id, err := playerID(c)
+	if err != nil {
+		return err
+	}
+	var b patchBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	patch := Patch{
+		Version: b.Version, Name: b.Name, Role: b.Role, Country: b.Country, Overseas: b.Overseas,
+		Set: b.Set, RealTeam: b.RealTeam, BattingStyle: b.BattingStyle, BowlingStyle: b.BowlingStyle,
+		CricbuzzName: b.CricbuzzName, PhotoURL: b.PhotoURL,
+	}
+	if b.BasePrice != nil {
+		fields := map[string]string{}
+		v := parseCr(*b.BasePrice, "basePrice", fields)
+		if len(fields) > 0 {
+			return apperr.Validation(fields)
+		}
+		patch.BasePrice = &v
+	}
+	if b.Stats != nil {
+		s := b.Stats.stats()
+		patch.Stats = &s
+	}
+	p, err := h.svc.Update(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id, patch)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, p)
+	return nil
+}
+
+func (h *handler) delete(c *gin.Context) error {
+	id, err := playerID(c)
+	if err != nil {
+		return err
+	}
+	if err := h.svc.Delete(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id); err != nil {
+		return err
+	}
+	respond.NoContent(c)
+	return nil
+}
+
+func (h *handler) release(c *gin.Context) error {
+	id, err := playerID(c)
+	if err != nil {
+		return err
+	}
+	p, err := h.svc.Release(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, p)
+	return nil
+}
