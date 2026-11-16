@@ -14,6 +14,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
@@ -58,13 +59,16 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 	specs = append(specs, auth.Indexes()...)
 	specs = append(specs, activity.Indexes()...)
 	specs = append(specs, auction.Indexes()...)
+	specs = append(specs, team.Indexes()...)
 	activityRepo := activity.NewRepo(db)
 
-	// TeamPurseSyncer, MemberPlayerEnsurer, Cascader, TeamChecker and TeamNames
-	// are left nil: the auction module no-ops them until Tasks 9-10 provide them.
+	// MemberPlayerEnsurer is left nil: the auction module no-ops it until Task 10.
+	teamSvc := team.NewService(team.Deps{Client: client, DB: db, Users: userSvc, Activity: activityRepo})
 	auctionMod := auction.NewModule(auction.Deps{
 		Client: client, DB: db, Users: userSvc, Activity: activityRepo,
+		PurseSyncer: teamSvc, Cascader: teamSvc, Teams: teamSvc, TeamNames: teamSvc,
 	}, requireAuth)
+	teamSvc.Bind(auctionMod.Service, auctionMod.Members)
 	authSvc.SetSignInHook(auctionMod.Service)
 	idxCtx, idxCancel := context.WithTimeout(logx.With(ctx, log), 30*time.Second)
 	defer idxCancel()
@@ -82,6 +86,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 			auth.NewRoutes(authSvc),
 			user.NewRoutes(userSvc, requireAuth, auth.UserID),
 			auctionMod,
+			team.NewRoutes(teamSvc, auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {
 			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
