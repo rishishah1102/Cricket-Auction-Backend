@@ -58,7 +58,7 @@ The goal is a highly optimized, mobile-first, animated auction app people want t
 ## 4. Architecture overview
 
 ```
- Browser (Vite React SPA, static host: Firebase Hosting / Cloudflare Pages)
+ Browser (Vite React SPA, static host: Cloudflare Pages)
    │  HTTPS JSON (REST /api/v1)        │  WSS /ws (live room)        │  WebRTC
    ▼                                   ▼                             ▼
  Go service (Gin) ──────────────── realtime hub ────────────── LiveKit Cloud
@@ -491,7 +491,7 @@ How:
 - `deploy/KOYEB.md`: Docker build from repo, port, health check, env vars.
 - Env vars: `PORT, APP_ENV, LOG_LEVEL, CORS_ORIGINS, MONGODB_URI, DATABASE_NAME, JWT_SECRET, OTP_SECRET, MAIL_PROVIDER, BREVO_API_KEY, MAIL_FROM, MAIL_FROM_NAME, SMTP_*, LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, CRICBUZZ_API_KEY, CRICBUZZ_API_HOST, CLOUDINARY_HOST, GOMEMLIMIT`.
 - Keep-warm on Render: an external monitor pings `/healthz` every 10 min. The splash screen also calls `/healthz` on load to wake a sleeping server while the intro plays.
-- Frontend: static build. `firebase.json` and `public/_redirects` (Cloudflare Pages) both rewrite all routes to `index.html`. Long cache headers on hashed assets, no cache on `index.html`.
+- Frontend: static build. Cloudflare Pages (no Firebase): `public/_redirects` rewrites all routes to `index.html`; `public/_headers` sets the CSP and long cache on hashed `/assets/*`; HTML revalidates on every load (host default).
 
 ## 13. Testing
 
