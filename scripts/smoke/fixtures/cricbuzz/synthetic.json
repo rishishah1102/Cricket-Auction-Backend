@@ -1,0 +1,244 @@
+{
+  "ismatchcomplete": true,
+  "status": "Alpha XI won by 20 runs (synthetic)",
+  "scorecard": [
+    {
+      "inningsid": 1,
+      "batteamname": "Alpha XI",
+      "batteamsname": "ALP",
+      "batsman": [
+        {
+          "id": 1,
+          "name": "Philip Salt",
+          "outdec": "c Ben Carter b Rob Dunn",
+          "runs": 100,
+          "balls": 60,
+          "fours": 4,
+          "sixes": 2,
+          "iskeeper": true
+        },
+        {
+          "id": 2,
+          "name": "Aman Rao",
+          "outdec": "lbw b Rob Dunn",
+          "runs": 74,
+          "balls": 50,
+          "fours": 6,
+          "sixes": 3,
+          "iskeeper": false
+        },
+        {
+          "id": 3,
+          "name": "Kabir Nair",
+          "outdec": "b Rob Dunn",
+          "runs": 35,
+          "balls": 50,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 4,
+          "name": "Vik Shah",
+          "outdec": "c Ben Carter b Rob Dunn",
+          "runs": 18,
+          "balls": 9,
+          "fours": 1,
+          "sixes": 1,
+          "iskeeper": false
+        },
+        {
+          "id": 5,
+          "name": "Mo Khan",
+          "outdec": "c Ben Carter b Rob Dunn",
+          "runs": 26,
+          "balls": 20,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 6,
+          "name": "Raj Iyer",
+          "outdec": "c & b Tom Ellis",
+          "runs": 10,
+          "balls": 12,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 7,
+          "name": "Ned Shaw",
+          "outdec": "run out (Leo Marsh)",
+          "runs": 5,
+          "balls": 8,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 8,
+          "name": "Ian Moss",
+          "outdec": "not out",
+          "runs": 0,
+          "balls": 2,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 9,
+          "name": "Zed Ali",
+          "outdec": "retired hurt",
+          "runs": 0,
+          "balls": 3,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        }
+      ],
+      "bowler": [
+        {
+          "id": 21,
+          "name": "Rob Dunn",
+          "overs": "4",
+          "economy": "7.00",
+          "maidens": 0,
+          "wickets": 5,
+          "runs": 28,
+          "dots": 0
+        },
+        {
+          "id": 22,
+          "name": "Sam Hardy",
+          "overs": "3",
+          "economy": "12.50",
+          "maidens": 0,
+          "wickets": 0,
+          "runs": 38,
+          "dots": 0
+        },
+        {
+          "id": 23,
+          "name": "Tom Ellis",
+          "overs": "4",
+          "economy": "10.00",
+          "maidens": 0,
+          "wickets": 1,
+          "runs": 40,
+          "dots": 0
+        },
+        {
+          "id": 24,
+          "name": "Leo Marsh",
+          "overs": "1.4",
+          "economy": "15.00",
+          "maidens": 0,
+          "wickets": 0,
+          "runs": 25,
+          "dots": 0
+        }
+      ]
+    },
+    {
+      "inningsid": 2,
+      "batteamname": "Beta XI",
+      "batteamsname": "BET",
+      "batsman": [
+        {
+          "id": 25,
+          "name": "Zane Quick",
+          "outdec": "b Ian Moss",
+          "runs": 0,
+          "balls": 3,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 26,
+          "name": "Cal Dyer",
+          "outdec": "st Phil Salt b Jay Bose",
+          "runs": 12,
+          "balls": 10,
+          "fours": 1,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 27,
+          "name": "Ben Carter",
+          "outdec": "c Phil Salt b Ian Moss",
+          "runs": 40,
+          "balls": 30,
+          "fours": 3,
+          "sixes": 1,
+          "iskeeper": false
+        },
+        {
+          "id": 24,
+          "name": "Leo Marsh",
+          "outdec": "run out (Ian Moss/Phil Salt)",
+          "runs": 8,
+          "balls": 6,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 23,
+          "name": "Tom Ellis",
+          "outdec": "not out",
+          "runs": 3,
+          "balls": 4,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 22,
+          "name": "Sam Hardy",
+          "outdec": "c Jay Bose b Ian Moss",
+          "runs": 2,
+          "balls": 5,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 28,
+          "name": "Joe Black",
+          "outdec": "c Pat Gill b Jay Bose",
+          "runs": 5,
+          "balls": 4,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        }
+      ],
+      "bowler": [
+        {
+          "id": 8,
+          "name": "Ian Moss",
+          "overs": "4",
+          "economy": "4.50",
+          "maidens": 2,
+          "wickets": 3,
+          "runs": 18,
+          "dots": 0
+        },
+        {
+          "id": 29,
+          "name": "Jay Bose",
+          "overs": "3.4",
+          "economy": "8.00",
+          "maidens": 0,
+          "wickets": 2,
+          "runs": 29,
+          "dots": 0
+        }
+      ]
+    }
+  ]
+}

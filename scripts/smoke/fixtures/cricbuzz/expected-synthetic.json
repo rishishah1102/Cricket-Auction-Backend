@@ -1,0 +1,193 @@
+[
+  {
+    "name": "Philip Salt",
+    "team": "ALP",
+    "points": 178,
+    "batting": 148,
+    "bowling": 0,
+    "fielding": 26,
+    "bonus": 4,
+    "_note": "bat 100 +4x4 16 +2x6 12 +century 16 (only) +SR 166.7>150 +4 =148; field st +12 catch +8 runout throw +6 =26; bonus 4; 148+26+4=178"
+  },
+  {
+    "name": "Aman Rao",
+    "team": "ALP",
+    "points": 130,
+    "batting": 126,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "74 +6x4 24 +3x6 18 +50-band 8 (74<75) +SR 148 (>=130,<=150) +2 =126; +4 =130"
+  },
+  {
+    "name": "Kabir Nair",
+    "team": "ALP",
+    "points": 41,
+    "batting": 37,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "35 +25-band 4 +SR 35/50=70.00 -2 =37; +4 =41"
+  },
+  {
+    "name": "Vik Shah",
+    "team": "ALP",
+    "points": 32,
+    "batting": 28,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "18 +1x4 4 +1x6 6 =28, 9 balls so no SR; +4 =32"
+  },
+  {
+    "name": "Mo Khan",
+    "team": "ALP",
+    "points": 36,
+    "batting": 32,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "26 +25-band 4 +SR 130.00 +2 =32; +4 =36"
+  },
+  {
+    "name": "Raj Iyer",
+    "team": "ALP",
+    "points": 14,
+    "batting": 10,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "10 runs, SR 83.3 band 0 =10; +4 =14"
+  },
+  {
+    "name": "Ned Shaw",
+    "team": "ALP",
+    "points": 9,
+    "batting": 5,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "5 runs, 8 balls no SR; +4 =9"
+  },
+  {
+    "name": "Ian Moss",
+    "team": "ALP",
+    "points": 158,
+    "batting": 0,
+    "bowling": 148,
+    "fielding": 6,
+    "bonus": 4,
+    "_note": "bat not out 0 =0 (no duck); bowl 3 wkts 90 +1 bowled 8 +3-wkt haul 4 +2 maidens 24 +eco 4.50<5 +22 =148; field runout (Moss/Salt) +6; +4; 148+6+4=158"
+  },
+  {
+    "name": "Zed Ali",
+    "team": "ALP",
+    "points": 4,
+    "batting": 0,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "retired hurt 0 off 3: no duck =0; +4 =4"
+  },
+  {
+    "name": "Rob Dunn",
+    "team": "BET",
+    "points": 192,
+    "batting": 0,
+    "bowling": 188,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "5 wkts 150 +lbw 1 and bowled 1 =16 +5-wkt haul 12 +eco 7.00<=7 +10 =188; +4 =192"
+  },
+  {
+    "name": "Sam Hardy",
+    "team": "BET",
+    "points": 0,
+    "batting": 2,
+    "bowling": -6,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "bat 2 off 5 =2; bowl eco 12.50>12 -6; +4; 2-6+4=0"
+  },
+  {
+    "name": "Tom Ellis",
+    "team": "BET",
+    "points": 45,
+    "batting": 3,
+    "bowling": 30,
+    "fielding": 8,
+    "bonus": 4,
+    "_note": "bat not out 3 off 4 =3; bowl c&b wkt 30, eco 10.00 band 0 =30; field c&b catch +8; +4; 3+30+8+4=45"
+  },
+  {
+    "name": "Leo Marsh",
+    "team": "BET",
+    "points": 24,
+    "batting": 8,
+    "bowling": 0,
+    "fielding": 12,
+    "bonus": 4,
+    "_note": "bat 8 off 6 =8; bowl 1.4 overs <2 so no eco =0; field direct-hit runout +12; +4; 8+12+4=24"
+  },
+  {
+    "name": "Zane Quick",
+    "team": "BET",
+    "points": 2,
+    "batting": -2,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "duck": true,
+    "_note": "0 off 3 out: duck -2; +4 =2 (4 after WithoutDuck)"
+  },
+  {
+    "name": "Cal Dyer",
+    "team": "BET",
+    "points": 20,
+    "batting": 16,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "12 +1x4 4 =16, SR 120 band 0; +4 =20"
+  },
+  {
+    "name": "Ben Carter",
+    "team": "BET",
+    "points": 96,
+    "batting": 64,
+    "bowling": 0,
+    "fielding": 28,
+    "bonus": 4,
+    "_note": "bat 40 +3x4 12 +1x6 6 +25-band 4 +SR 133.3 +2 =64; field 3 catches 24 +4 =28; +4; 64+28+4=96"
+  },
+  {
+    "name": "Joe Black",
+    "team": "BET",
+    "points": 9,
+    "batting": 5,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "5 off 4 =5, no SR; +4 =9"
+  },
+  {
+    "name": "Jay Bose",
+    "team": "ALP",
+    "points": 79,
+    "batting": 0,
+    "bowling": 67,
+    "fielding": 8,
+    "bonus": 4,
+    "_note": "bowl 2 wkts 60 (st, c) +eco 8.00 (>7,<10) +7 =67; field catch +8; +4; 67+8+4=79"
+  },
+  {
+    "name": "Pat Gill",
+    "team": "ALP",
+    "points": 8,
+    "batting": 0,
+    "bowling": 0,
+    "fielding": 8,
+    "bonus": 0,
+    "_note": "fielded only (never batted or bowled): catch +8, no appearance bonus"
+  }
+]

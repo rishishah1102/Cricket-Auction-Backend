@@ -192,3 +192,6 @@ func decodeScorecard(body []byte) (Scorecard, error) {
 	}
 	return sc, nil
 }
+
+// DecodeScorecard decodes a raw upstream scorecard body (used by offline tools).
+func DecodeScorecard(body []byte) (Scorecard, error) { return decodeScorecard(body) }
