@@ -51,6 +51,9 @@ func List(c *gin.Context, data any, next string) {
 // Error writes the error envelope and records err on the context so the
 // request logger sees the cause. The cause is never sent to the client.
 func Error(c *gin.Context, err error) {
+	if err == nil {
+		return
+	}
 	ae := apperr.As(err)
 	_ = c.Error(err)
 	c.AbortWithStatusJSON(ae.Status, errEnvelope{

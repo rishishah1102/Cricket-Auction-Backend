@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"reflect"
 	"strings"
 
@@ -43,6 +44,10 @@ func BindJSON(c *gin.Context, dst any) error {
 		return decodeError(err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return decodeError(err)
+		}
 		return apperr.Validation(map[string]string{"body": "invalid JSON"})
 	}
 	if err := validate.Struct(dst); err != nil {
@@ -61,7 +66,11 @@ func BindJSON(c *gin.Context, dst any) error {
 
 func decodeError(err error) error {
 	var te *json.UnmarshalTypeError
+	var mbe *http.MaxBytesError
 	switch {
+	case errors.As(err, &mbe):
+		return apperr.New(http.StatusRequestEntityTooLarge, apperr.ValidationFailed, "Some fields need fixing.").
+			WithFields(map[string]string{"body": "is too large"})
 	case errors.As(err, &te):
 		name := te.Field
 		if name == "" {
