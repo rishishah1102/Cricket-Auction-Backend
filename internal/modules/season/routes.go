@@ -15,6 +15,7 @@ type Deps struct {
 	Auctions *auction.Service
 	Cricbuzz *cricbuzz.Client
 	Meter    *Meter
+	Service  *Service
 }
 
 // Routes mounts the season endpoints under the auction-scoped group.
@@ -26,7 +27,7 @@ type Routes struct {
 
 // NewRoutes returns the registrar; scoped is auction.Module.Scoped.
 func NewRoutes(d Deps, scoped func(*gin.RouterGroup) *gin.RouterGroup) *Routes {
-	return &Routes{h: &handler{cb: d.Cricbuzz, meter: d.Meter, repo: newRepo(d.DB)}, auctions: d.Auctions, scoped: scoped}
+	return &Routes{h: &handler{cb: d.Cricbuzz, meter: d.Meter, repo: newRepo(d.DB), svc: d.Service}, auctions: d.Auctions, scoped: scoped}
 }
 
 // Register mounts the routes: admin-only, fantasy auctions only.
@@ -36,4 +37,13 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s := r.scoped(api)
 	s.GET("/cricbuzz/matches", admin, fantasy, httpx.H(r.h.matches))
 	s.GET("/cricbuzz/usage", admin, fantasy, httpx.H(r.h.usage))
+
+	s.GET("/rounds", fantasy, httpx.H(r.h.listRounds))
+	s.POST("/rounds", admin, fantasy, httpx.H(r.h.createRound))
+	s.PATCH("/rounds/:roundId", admin, fantasy, httpx.H(r.h.updateRound))
+	s.DELETE("/rounds/:roundId", admin, fantasy, httpx.H(r.h.deleteRound))
+	s.GET("/fixtures", fantasy, httpx.H(r.h.listFixtures))
+	s.POST("/fixtures", admin, fantasy, httpx.H(r.h.createFixture))
+	s.PATCH("/fixtures/:fixtureId", admin, fantasy, httpx.H(r.h.updateFixture))
+	s.DELETE("/fixtures/:fixtureId", admin, fantasy, httpx.H(r.h.deleteFixture))
 }

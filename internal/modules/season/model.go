@@ -5,11 +5,18 @@ package season
 import (
 	"time"
 
+	"go.mongodb.org/mongo-driver/v2/bson"
+
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/cricbuzz"
 )
 
 // Collections.
 const (
+	collRounds   = "rounds"
+	collFixtures = "fixtures"
+	collLineups  = "lineups"       // owned by the lineup task
+	collPoints   = "player_points" // owned by the scoring task
+
 	collUsage = "cricbuzz_usage"
 	collCache = "cricbuzz_cache"
 )
@@ -53,4 +60,90 @@ type MatchList struct {
 	Matches   []cricbuzz.Match `json:"matches"`
 	FetchedAt time.Time        `json:"fetchedAt"`
 	Cached    bool             `json:"cached"`
+}
+
+// Round statuses. Only open and scored are stored; locked is derived.
+const (
+	RoundOpen   = "open"
+	RoundLocked = "locked"
+	RoundScored = "scored"
+)
+
+// Fixture statuses.
+const (
+	FixtureScheduled = "scheduled"
+	FixtureScored    = "scored"
+)
+
+// Round is one gameweek: owners set lineups until LocksAt.
+type Round struct {
+	ID        bson.ObjectID `bson:"_id,omitempty" json:"id"`
+	AuctionID bson.ObjectID `bson:"auctionId" json:"auctionId"`
+	Number    int           `bson:"number" json:"number"`
+	Name      string        `bson:"name" json:"name"`
+	LocksAt   time.Time     `bson:"locksAt" json:"locksAt"`
+	Status    string        `bson:"status" json:"status"` // stored: open|scored; the API reports the derived value
+	FrozenAt  *time.Time    `bson:"frozenAt,omitempty" json:"frozenAt"`
+	Rev       int64         `bson:"rev" json:"rev"`
+	CreatedAt time.Time     `bson:"createdAt" json:"createdAt"`
+	UpdatedAt time.Time     `bson:"updatedAt" json:"updatedAt"`
+}
+
+// Derived returns the status the API reports at now.
+func (r Round) Derived(now time.Time) string {
+	switch {
+	case r.Status == RoundScored:
+		return RoundScored
+	case !now.Before(r.LocksAt):
+		return RoundLocked
+	default:
+		return RoundOpen
+	}
+}
+
+// RoundView is a round as the API returns it.
+type RoundView struct {
+	Round
+	Fixtures int `json:"fixtures"`
+}
+
+// Lease guards a fixture while one request syncs it.
+type Lease struct {
+	Until time.Time `bson:"until" json:"until"`
+	By    string    `bson:"by" json:"by"`
+}
+
+// UnmatchedName is a scorecard name that no player could be matched to.
+type UnmatchedName struct {
+	CricbuzzID int             `bson:"cricbuzzId" json:"cricbuzzId"`
+	Name       string          `bson:"name" json:"name"`
+	Team       string          `bson:"team" json:"team"`
+	Reason     string          `bson:"reason" json:"reason"` // unmatched|ambiguous|conflict
+	Points     int             `bson:"points" json:"points"`
+	Candidates []bson.ObjectID `bson:"candidates,omitempty" json:"candidates,omitempty"`
+}
+
+// Fixture is one real match inside a round.
+type Fixture struct {
+	ID              bson.ObjectID   `bson:"_id,omitempty" json:"id"`
+	AuctionID       bson.ObjectID   `bson:"auctionId" json:"auctionId"`
+	RoundID         bson.ObjectID   `bson:"roundId" json:"roundId"`
+	Number          int             `bson:"number" json:"number"`
+	Title           string          `bson:"title" json:"title"`
+	StartsAt        time.Time       `bson:"startsAt" json:"startsAt"`
+	CricbuzzMatchID int             `bson:"cricbuzzMatchId" json:"cricbuzzMatchId"` // 0 = none
+	Teams           []string        `bson:"teams" json:"teams"`
+	Status          string          `bson:"status" json:"status"`
+	Source          string          `bson:"source" json:"source"` // ""|cricbuzz|manual|mixed
+	ScorecardHash   string          `bson:"scorecardHash,omitempty" json:"-"`
+	LastSyncAt      *time.Time      `bson:"lastSyncAt,omitempty" json:"lastSyncAt"`
+	ScoredAt        *time.Time      `bson:"scoredAt,omitempty" json:"scoredAt"`
+	RecheckAt       *time.Time      `bson:"recheckAt,omitempty" json:"recheckAt"`
+	Rechecked       bool            `bson:"rechecked" json:"rechecked"`
+	SyncAttempts    int             `bson:"syncAttempts" json:"syncAttempts"`
+	SyncNote        string          `bson:"syncNote,omitempty" json:"syncNote"`
+	Unmatched       []UnmatchedName `bson:"unmatched,omitempty" json:"unmatched"`
+	Lease           *Lease          `bson:"lease,omitempty" json:"-"`
+	CreatedAt       time.Time       `bson:"createdAt" json:"createdAt"`
+	UpdatedAt       time.Time       `bson:"updatedAt" json:"updatedAt"`
 }
