@@ -18,6 +18,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/player"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/workspace"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
@@ -140,6 +141,10 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 			auctionMod,
 			team.NewRoutes(teamSvc, auctionMod.Scoped),
 			player.NewRoutes(playerSvc, auctionMod.Scoped),
+			workspace.NewRoutes(workspace.NewService(workspace.Deps{
+				Auctions: auctionMod.Service, Teams: teamSvc, Members: auctionMod.Members,
+				Activity: activityRepo, Players: playerSvc,
+			}), auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {
 			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
