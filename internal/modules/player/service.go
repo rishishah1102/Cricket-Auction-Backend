@@ -10,13 +10,11 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
-	"go.uber.org/zap"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
-	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
@@ -54,16 +52,6 @@ type Deps struct {
 	Squad    SquadChanger
 }
 
-type noopSquad struct{}
-
-func (noopSquad) ApplySquadChange(ctx context.Context, auctionID, teamID bson.ObjectID, spentDelta money.Cr, role cricket.Role, overseas bool, sign int) error {
-	logx.From(ctx).Debug("squad change (no-op)",
-		zap.String("auctionId", auctionID.Hex()), zap.String("teamId", teamID.Hex()),
-		zap.Int64("spentDelta", int64(spentDelta)), zap.String("role", string(role)),
-		zap.Bool("overseas", overseas), zap.Int("sign", sign))
-	return nil
-}
-
 // Service holds player business rules.
 type Service struct {
 	client   *mongo.Client
@@ -78,7 +66,9 @@ type Service struct {
 func NewService(d Deps) *Service {
 	s := &Service{client: d.Client, repo: newRepo(d.DB), auctions: d.Auctions, users: d.Users, act: d.Activity, squad: d.Squad}
 	if s.squad == nil {
-		s.squad = noopSquad{}
+		// Release refunds team purses through SquadChanger; running without it
+		// would silently skip refunds, so fail at startup instead.
+		panic("player: Deps.Squad (SquadChanger) is required")
 	}
 	return s
 }
