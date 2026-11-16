@@ -36,7 +36,8 @@ func New(env, level string) (*zap.Logger, error) {
 	}
 	cfg.Sampling = nil // sampling would drop access-log lines (same message every request)
 	cfg.Level = zap.NewAtomicLevelAt(lvl)
-	return cfg.Build()
+	// Development config stack-traces from Warn; limit to Error and above.
+	return cfg.Build(zap.AddStacktrace(zapcore.ErrorLevel))
 }
 
 // With returns a context carrying l.

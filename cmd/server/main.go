@@ -58,6 +58,7 @@ func main() {
 	exitCode := 0
 	select {
 	case <-ctx.Done():
+		stop() // restore default signal handling so a second Ctrl+C force-quits
 		log.Info("shutdown signal received")
 	case err := <-errCh:
 		log.Error("server failed", zap.Error(err))
@@ -69,7 +70,9 @@ func main() {
 	if err := srv.Shutdown(shutCtx); err != nil {
 		log.Error("server shutdown", zap.Error(err))
 	}
-	cleanup(shutCtx)
+	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cleanCancel()
+	cleanup(cleanCtx)
 	log.Info("shutdown complete")
 	_ = log.Sync()
 	if exitCode != 0 {
