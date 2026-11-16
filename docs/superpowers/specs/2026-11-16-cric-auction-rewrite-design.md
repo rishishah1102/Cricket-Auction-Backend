@@ -19,7 +19,8 @@ The goal is a highly optimized, mobile-first, animated auction app people want t
 - Everything the old app does, plus per-auction admin workspaces, live real-time bidding, in-app audio/video, and a season (weekly XI + points) flow.
 - Fast: measurable performance budgets (section 11) enforced by tests and build checks.
 - Correct and safe: every route authorized by auction role; money and squad rules enforced on the server inside transactions.
-- Robust: consistent error envelope, structured logs with request IDs, graceful shutdown, no goroutine leaks (tested).
+- Robust: consistent error envelope, structured logs with request IDs, graceful shutdown, no goroutine leaks (verified by goroutine counts during functional testing).
+- Highly responsive layout: every screen works from 320 px phones to 1920 px TV screens.
 - Runs unchanged on Koyeb and Render free tiers (and Oracle or any Docker host).
 
 **Non-goals (for now)**
@@ -44,7 +45,10 @@ The goal is a highly optimized, mobile-first, animated auction app people want t
 | Design | "Floodlights" look, reference: https://claude.ai/artifact/CYUdGtsg7bLFXwJfnFznj9 (16 screens) |
 | Auth | Email OTP only |
 | Video/audio | LiveKit Cloud free tier; everyone can speak; any admin can mute all owners and viewers |
-| Bidding mode | Per auction: owners bid live with a timer, an admin auctioneer records bids, or both |
+| Bidding mode | Per auction: owners bid live, an admin auctioneer records bids, or both. **No timers**: a lot stays open until an admin presses Sold or Unsold |
+| Money | Shown and entered in crore only (₹1.25 Cr), up to 2 decimals |
+| Logging | zap (JSON), sensitive fields masked |
+| Testing | No automated test suites for now; every function is verified by functional testing against a running server and the real database |
 | Roles | Per auction: admin (many, equal), owner (bound to one team), viewer |
 | Players in | Excel import and manual add by admins |
 | Hosting | Free only; host-agnostic Docker image; Koyeb and Render both supported |
@@ -71,15 +75,14 @@ internal/
   config/                    typed config from env, validated at startup (fail fast)
   platform/
     mongox/                  client, indexes bootstrap, transaction helper
-    logx/                    slog JSON setup, context logger, PII masking
+    logx/                    zap setup, context logger, sensitive-field masking
     mail/                    Mailer interface; brevo (HTTPS) and smtp implementations
     livekit/                 token minting + room service (mute)
     cricbuzz/                HTTP client (timeouts, context)
-    ratelimit/               in-memory token buckets with context-bound janitor
   http/
     server.go                http.Server with timeouts
     router.go                route table (one file, readable)
-    middleware/              request id, logging, recover, cors, auth, auction-role, rate limit, body limit
+    middleware/              request id, logging, recover, cors, auth, auction-role, body limit
     respond/                 success and error envelope writers
   apperr/                    typed application errors (code, status, message, fields)
   realtime/                  hub, room actor, client pumps, protocol types
@@ -128,7 +131,7 @@ Principles applied:
 - Reference anything unbounded or shared (members, bids, lineups, points are their own collections, never growing arrays inside a parent document).
 - Denormalize the few counters the UI needs constantly (team purse spent, squad and role counts) and update them in the same transaction as the source change.
 - Every query has a supporting index; compound indexes follow equality, sort, range order.
-- Money is an integer: `int64` in lakhs (₹1 Cr = 100). No floats.
+- Money is shown, entered and sent over the API in crore (JSON number, max 2 decimals, e.g. `1.25`). Internally it is stored as an `int64` count of hundredths of a crore (`money.Cr`, ₹1.25 Cr = 125) so sums never drift. Conversion happens only at the JSON boundary.
 - All documents have `createdAt`, `updatedAt`. Optimistic concurrency via a `version` field where two admins could edit at once (auctions, teams, players).
 
 ### 5.1 Collections
@@ -163,7 +166,7 @@ _id, name, imageUrl, code (join code like "WPL-2026", unique), kind: fantasy|loc
 status: draft|ready|live|paused|completed,
 scheduledAt, createdBy,
 rules: { purse, basePrice, squadMin, squadMax, overseasMax,
-         bidMode: owners|auctioneer|both, bidTimerSec, timerResetSec,
+         bidMode: owners|auctioneer|both,
          increments: [ { upTo, step } ], reserveForMinSquad: bool },
 liveState: { lotId, lotNo, pausedAt }      // pointer for crash recovery
 counts: { players, teams, sold, unsold }, version, createdAt, updatedAt
@@ -171,7 +174,7 @@ Indexes: { code: 1 } unique
 ```
 - `kind: fantasy` tracks real players and earns season points from real matches (the old "IPL auction").
 - `kind: local` is a friends' tournament where members are the players. Joining a local auction also creates (idempotently) a player linked to the joining user's profile, which fixes the old duplicate-zero-id bug.
-- Rules are editable until the auction first goes live. After that only `bidTimerSec` and `timerResetSec` can change.
+- Rules are editable until the auction first goes live, then locked.
 
 **auction_members** (replaces the unbounded `joined_by` array)
 ```
@@ -213,7 +216,7 @@ Indexes: { auctionId: 1, number: 1 } unique;
 ```
 _id, auctionId, lotNo, playerId, round: main|unsold,
 status: open|sold|unsold|cancelled,
-openedAt, endsAt, pausedRemainingMs, closedAt,
+openedAt, pausedAt, closedAt,
 top: { teamId, amount, bidId }              // current highest bid, denormalized
 Indexes: { auctionId: 1, lotNo: 1 } unique; { auctionId: 1, status: 1 }
 ```
@@ -300,7 +303,7 @@ Public:
 |---|---|---|
 | GET | `/healthz` | liveness, no DB, used by host health checks and keep-warm pings |
 | GET | `/readyz` | pings Mongo |
-| POST | `/auth/otp/request` | `{email}`. Always 202 (no account enumeration). 45 s resend cooldown, 5 per hour per email, IP rate limit |
+| POST | `/auth/otp/request` | `{email}`. Always 202 (no account enumeration). 45 s resend cooldown, 5 per hour per email |
 | POST | `/auth/otp/verify` | `{email, code}` → `{accessToken, refreshToken, user, isNew}`. Creates the user on first verify; binds pending invites |
 | POST | `/auth/refresh` | `{refreshToken}` → rotated pair. Reuse of a rotated token revokes the session |
 | POST | `/auth/logout` | `{refreshToken}` revokes the session |
@@ -332,7 +335,7 @@ Auction-scoped (`/auctions/:auctionId/...`). Middleware loads the caller's membe
 | GET | `/players/import/template` | admin: generated `.xlsx` template |
 | PATCH / DELETE | `/players/:playerId` | admin (partial update with `version`; delete only when not sold) |
 | POST | `/players/:playerId/release` | admin: undo a sale, refund the purse |
-| GET | `/live` | member: full snapshot (lot, top bid, timer `endsAt`, purses, recent bids, my permissions) |
+| GET | `/live` | member: full snapshot (lot, top bid, purses, recent bids, my permissions) |
 | POST | `/live/media-token` | member: LiveKit token (admins get room-admin grants) |
 | GET / POST | `/rounds` | member / admin |
 | PATCH | `/rounds/:roundId` | admin |
@@ -356,33 +359,34 @@ The fantasy scoring rules (batting, bowling, fielding, bonuses, strike-rate and 
 1. An admin taps **Go live**. The auction's status becomes `live` and the room opens lot 1.
 2. **Next player:** next `upcoming` player ordered by `set`, then a stable shuffle within the set (seeded per auction so all admins see the same order). Admins can also pick a specific player.
 3. **Bidding:**
-   - `owners` mode: owners bid from their phones. Each accepted bid resets the timer to `max(remaining, timerResetSec)`.
-   - `auctioneer` mode: an admin records bids on behalf of teams; the timer is optional.
+   - `owners` mode: owners bid from their phones.
+   - `auctioneer` mode: an admin records bids on behalf of teams.
    - `both`: either.
+   - There is no timer. The lot stays open until an admin closes it.
 4. **Valid bid:** lot open; amount ≥ current top + increment for that price tier (or ≥ base price for the first bid); team is not already top; team can afford it: `amount ≤ purseLeft - reserve`, where `reserve = basePrice × max(0, squadMin - squad.count - 1)` when `reserveForMinSquad`; squad not full; overseas cap respected.
-5. **Timer expiry:** with a top bid → sold (transaction in 5.2); with none → unsold. In auctioneer mode the admin taps Sold or Unsold.
-6. **Admin controls:** pause, resume, undo last bid (marks it `undone`, restores the previous top), mark sold or unsold early, skip, mute all.
+5. **Closing a lot:** an admin presses **Sold** (requires a top bid; runs the sell transaction in 5.2, player goes to the top bidder) or **Unsold**. Nothing closes automatically.
+6. **Admin controls:** pause and resume bidding, undo last bid (marks it `undone`, restores the previous top), sold, unsold, skip, mute all.
 7. **Unsold round:** after the main list ends, admins can start an unsold round. Every unsold player gets a new lot. This fixes old bug 4.
 8. **Auction end:** an admin ends the auction, or it ends automatically when no players remain. Status becomes `completed`.
 
 ### 7.2 Hub and room design (no goroutine leaks)
 
 - **Hub:** `map[auctionID]*Room` behind a mutex. `hub.Join(ctx, auctionID, client)` returns the running room or starts one. A room is removed from the map by the room itself, under the hub lock, when it exits.
-- **Room (actor):** one goroutine owns all live state for one auction. It `select`s on: commands channel, client register/unregister, a single `time.Timer` for the lot deadline (no per-second ticker; clients animate from `endsAt`), and `ctx.Done()`. No locks inside room state.
-- A room exits when it has had 0 clients for 2 minutes and no lot is running, or when the server shuts down. On exit it persists a paused state.
+- **Room (actor):** one goroutine owns all live state for one auction. It `select`s on: commands channel, client register/unregister, an idle-check timer, and `ctx.Done()`. No locks inside room state. There are no bid timers.
+- A room exits when it has had 0 clients for 2 minutes, or when the server shuts down. Lot state is already persisted on every change, so nothing is lost.
 - **Client:** exactly two goroutines (read pump, write pump) sharing a per-client context. If either side fails, it cancels the context, so the other exits and the client unregisters. Write pump: buffered `send` channel (64). If the buffer is full, the client is a slow consumer and is disconnected, never blocking the room. Ping every 25 s with a 10 s timeout (below Koyeb/Render proxy idle timeouts). Read limit 4 KB per message.
 - **Broadcast:** an event is marshalled to JSON once and the same `[]byte` is sent to every client.
 - **Persistence order:** a bid is validated in memory, inserted into `bids` and `lots.top` updated (short timeout), then broadcast. If the DB write fails, the bid is rejected with an error ack and nothing is broadcast.
-- **Recovery:** on room start, state is rebuilt from `auctions.liveState` + the open lot + its bids. If `endsAt` already passed while the server was down, the lot comes back paused and an admin resumes it.
-- **Shutdown:** SIGTERM → stop accepting new connections → every room pauses its lot, persists, sends `server.restarting` → server closes sockets → `http.Server.Shutdown` (10 s) → Mongo disconnect.
-- **Tests:** `go.uber.org/goleak` in the realtime and server packages, and `go test -race` in CI.
+- **Recovery:** on room start, state is rebuilt from `auctions.liveState` + the open lot + its bids, so a restart mid-lot loses nothing.
+- **Shutdown:** SIGTERM → stop accepting new connections → every room sends `server.restarting` and stops → server closes sockets → `http.Server.Shutdown` (10 s) → Mongo disconnect.
+- **Leak check:** in development a localhost-only `GET /debug/goroutines` returns `runtime.NumGoroutine()`. Functional testing confirms the count returns to baseline after clients disconnect and rooms close.
 
 ### 7.3 Protocol (JSON over WSS at `/ws`)
 
 ```
 client → server: {"t":"auth","token":"..."} (must be the first message, within 5 s)
                  {"t":"join","auctionId":"..."}
-                 {"t":"bid","ref":"c12","lotId":"...","amount":260,"teamId":"..."}    // teamId only for auctioneer bids
+                 {"t":"bid","ref":"c12","lotId":"...","amount":2.6,"teamId":"..."}    // teamId only for auctioneer bids
                  {"t":"admin","ref":"c13","op":"next|pause|resume|sold|unsold|undo|skip|end|unsoldRound|muteAll","playerId":"..."}
                  {"t":"react","emoji":"🔥"}                                              // throttled per client
 server → client: {"t":"ack","ref":"c12","ok":true} | {"t":"ack","ref":"c12","ok":false,"error":{"code":"BID_TOO_LOW","message":"..."}}
@@ -398,7 +402,7 @@ Every event carries a per-room `seq`. A client that sees a gap asks for a fresh 
 - `livekit-client` is loaded only when the live room opens.
 
 ### 7.5 Owner bid screen
-Big hold-to-bid button (300 ms hold to prevent accidental taps), increment chips, live purse and squad slots, current top bid, a ring timer drawn from `endsAt` on the client.
+Big hold-to-bid button (300 ms hold to prevent accidental taps), increment chips, live purse and squad slots, current top bid and who holds it. No countdown.
 
 ### 7.6 Single instance
 The hub is in memory, so the backend runs as one instance. This fits the free tiers. Scaling out later means moving room events to a pub/sub (Redis, or Mongo change streams) behind the same `Room` interface.
@@ -412,15 +416,15 @@ The hub is in memory, so the backend runs as one instance. This fits the free ti
 - Authorization: every auction route goes through membership middleware; roles are checked per route (section 6.2).
 - Input: body size limit 1 MB (2 MB for import), strict JSON decoding, validator tags, ObjectID parsing in one helper.
 - CORS: allow-list from `CORS_ORIGINS`. WebSocket `Origin` is checked against the same list.
-- Rate limits: per-IP token buckets (auth: 10/min; general: 120/min). The client IP is read from `X-Forwarded-For` only when `TRUST_PROXY=true`.
+- No rate limiting for now (decided). OTP abuse is limited by the per-email resend cooldown and attempt cap.
 - Secrets only from env. The old hardcoded Mongo URI on `master` must be rotated by the owner.
 - Image URLs are accepted only from the configured Cloudinary host.
 
 ## 9. Error handling and logging
 
 **Backend**
-- `log/slog` JSON to stdout (Koyeb and Render collect stdout). Each request log: `requestId, method, route, status, durationMs, userId, bytes`. 5xx logs at `error` with the cause chain. Panics are recovered, logged with a stack trace, and returned as `INTERNAL`.
-- Emails are masked in logs (`r***@gmail.com`). Tokens and OTPs are never logged.
+- `zap` production logger (JSON) to stdout (Koyeb and Render collect stdout); console encoder in development. Each request log: `requestId, method, route, status, durationMs, userId, bytes`. 5xx logs at `error` with the cause chain. Panics are recovered, logged with a stack trace, and returned as `INTERNAL`.
+- Masking: emails (`r***@gmail.com`), mobile numbers (`******3210`), and any field named like token, secret, password, code, otp or authorization (`[REDACTED]`) are masked by zap field helpers; Mongo URIs have credentials stripped before logging.
 - Every outbound call (Mongo, Brevo, Cricbuzz, LiveKit) has a context timeout. Upstream failures map to `UPSTREAM_UNAVAILABLE` (502) with a human message.
 - `X-Request-ID` is accepted or generated, echoed in responses and included in the error envelope so a user can report it.
 
@@ -457,7 +461,7 @@ How:
 - Route-level code splitting with `React.lazy`. LiveKit and the fireworks canvas load only when needed.
 - Self-hosted, subset `woff2` fonts with `preload` and `font-display: swap`.
 - Animations use only `transform` and `opacity`, pause when off screen (IntersectionObserver) or when the tab is hidden, and respect `prefers-reduced-motion`. Canvas effects cap the device pixel ratio at 2 and stop when finished.
-- The live room keeps its state in an external store read with `useSyncExternalStore` and narrow selectors. A new bid re-renders only the price, the bid list and the purse row. Timers are drawn from `endsAt` with `requestAnimationFrame`, so there are no per-second server messages or React renders.
+- The live room keeps its state in an external store read with `useSyncExternalStore` and narrow selectors. A new bid re-renders only the price, the bid list and the purse row.
 - Lists use `content-visibility: auto`; long lists (players) page with cursors and infinite scroll.
 - Images go through Cloudinary transforms (`f_auto,q_auto,w_<size>`) with explicit width and height.
 - React Query `staleTime` per resource and optimistic updates for lineups and profile.
@@ -469,13 +473,13 @@ How:
 | p95 latency, simple reads (Atlas M0, same region) | < 80 ms |
 | Bid: receive → broadcast, p95 | < 60 ms |
 | Idle memory | < 60 MB; `GOMEMLIMIT` set below the instance limit |
-| Allocations per bid validation | 0 (benchmark) |
+| Allocations per bid validation | minimal: plain structs, no maps or reflection |
 
 How:
 - Every query uses a projection and an index. No N+1: lists fetch related docs with one `$in` or one aggregation.
 - Cursor pagination on `_id` (no `skip`).
 - The Mongo pool is sized for free hosts (`maxPoolSize 20`). Indexes are created at startup, idempotently.
-- Hot paths (bid validation, scoring, broadcast fan-out) have `-benchmem` benchmarks. Broadcast marshals once per event.
+- Broadcast marshals once per event.
 - gzip for JSON responses > 1 KB. `Cache-Control` for the import template and static-ish reads.
 - Small static binary (`CGO_ENABLED=0 -trimpath -ldflags "-s -w"`) on a distroless image: fast cold start on Koyeb and Render.
 
@@ -485,50 +489,22 @@ How:
 - Health check path `/healthz` on both hosts.
 - `render.yaml` blueprint (free web service, Docker runtime, env var placeholders).
 - `deploy/KOYEB.md`: Docker build from repo, port, health check, env vars.
-- Env vars: `PORT, APP_ENV, LOG_LEVEL, CORS_ORIGINS, TRUST_PROXY, MONGODB_URI, DATABASE_NAME, JWT_SECRET, OTP_SECRET, MAIL_PROVIDER, BREVO_API_KEY, MAIL_FROM, MAIL_FROM_NAME, SMTP_*, LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, CRICBUZZ_API_KEY, CRICBUZZ_API_HOST, CLOUDINARY_HOST, GOMEMLIMIT`.
+- Env vars: `PORT, APP_ENV, LOG_LEVEL, CORS_ORIGINS, MONGODB_URI, DATABASE_NAME, JWT_SECRET, OTP_SECRET, MAIL_PROVIDER, BREVO_API_KEY, MAIL_FROM, MAIL_FROM_NAME, SMTP_*, LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, CRICBUZZ_API_KEY, CRICBUZZ_API_HOST, CLOUDINARY_HOST, GOMEMLIMIT`.
 - Keep-warm on Render: an external monitor pings `/healthz` every 10 min. The splash screen also calls `/healthz` on load to wake a sleeping server while the intro plays.
 - Frontend: static build. `firebase.json` and `public/_redirects` (Cloudflare Pages) both rewrite all routes to `index.html`. Long cache headers on hashed assets, no cache on `index.html`.
 
 ## 13. Testing
 
-**Backend**
-- Unit tests:
-  - bid validation and increments (table tests)
-  - purse and reserve math
-  - scoring (golden scorecard fixtures ported from `master`)
-  - OTP lifecycle
-  - error mapping
-- Integration tests against a real Mongo, using `TEST_MONGODB_URI` with a throwaway database per run; skipped when unset:
-  - repos
-  - sell/release transactions
-  - auth flow
-  - route authorization matrix (every route × role)
-- Realtime tests:
-  - room lifecycle (open → bids → sold)
-  - slow-consumer drop
-  - reconnect and snapshot
-  - shutdown pause
-  - `goleak` on all of the above
-- Benchmarks for the hot paths in section 11.
-- `go vet`, `staticcheck`, and `go test -race ./...`.
-
-**Frontend**
-- Vitest tests for:
-  - `lib/api.js` (envelope, refresh single-flight, error mapping)
-  - `lib/ws.js` (backoff, resync on seq gap)
-  - the live store reducer
-  - money formatting
-- Component tests (Testing Library) for:
-  - OTP input
-  - bid button states
-  - error screens
-- Bundle size check.
+No automated test suites for now (decided). Every function is verified by functional testing:
+- Backend: run the server against the `auction-refactor` database and exercise every route with real requests (curl scripts kept in `scripts/smoke/`), covering success paths, every documented error code, and every role (admin, owner, viewer, outsider, signed out).
+- Realtime: connect several WebSocket clients, run full lots (bids, undo, sold, unsold, unsold round), disconnect clients, and confirm the goroutine count returns to baseline.
+- Frontend: drive every screen in a real browser at phone (360 px), tablet (768 px), desktop (1280 px) and TV (1920 px) widths, including error states (server down, offline, expired session, forbidden, not found), and check the bundle-size budget after each build.
 
 ## 14. Calls I made (not explicitly decided by the user)
 
-- MongoDB Go driver v2, `log/slog`, `github.com/coder/websocket` (context-based, fewer goroutines than gorilla), `excelize` for Excel on the server (the old client-side `xlsx@0.18.5` has a known vulnerability), LiveKit `server-sdk-go`.
-- Money stored as integer lakhs.
-- Bid increments default: up to ₹1 Cr +5 L, up to ₹2 Cr +10 L, up to ₹5 Cr +20 L, above +25 L. Editable per auction.
+- MongoDB Go driver v2, `zap`, `github.com/coder/websocket` (context-based, fewer goroutines than gorilla), `excelize` for Excel on the server (the old client-side `xlsx@0.18.5` has a known vulnerability), LiveKit `server-sdk-go`.
+- Money in crore at the API and UI; stored as integer hundredths of a crore.
+- Defaults: purse ₹120 Cr, base price ₹0.20 Cr, bid increments up to ₹1 Cr +0.05, up to ₹2 Cr +0.10, up to ₹5 Cr +0.20, above +0.25. Editable per auction.
 - Short access token + rotating refresh token in `localStorage`.
 - Joining a local auction auto-creates a linked player (old behaviour, fixed). Joining a fantasy auction makes you a viewer until an admin makes you an owner.
 - Lineups carry forward when not changed. Standings computed from a materialized per-round table.
