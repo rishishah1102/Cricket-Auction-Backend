@@ -1,7 +1,12 @@
 package player
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -220,5 +225,70 @@ func (h *handler) release(c *gin.Context) error {
 		return err
 	}
 	respond.OK(c, p)
+	return nil
+}
+
+// importMaxBytes is the upload cap for the import route (the global cap is 1 MiB).
+const importMaxBytes = 2 << 20
+
+func fileError(msg string) error {
+	return apperr.Validation(map[string]string{"file": msg})
+}
+
+func (h *handler) importPlayers(c *gin.Context) error {
+	dryRun := false
+	switch c.Query("dryRun") {
+	case "", "false":
+	case "true":
+		dryRun = true
+	default:
+		return apperr.Validation(map[string]string{"dryRun": "must be true or false"})
+	}
+	fh, err := c.FormFile("file")
+	if c.Request.MultipartForm != nil {
+		defer func() { _ = c.Request.MultipartForm.RemoveAll() }()
+	}
+	if err != nil {
+		var mbe *http.MaxBytesError
+		switch {
+		case errors.As(err, &mbe):
+			return apperr.New(http.StatusRequestEntityTooLarge, apperr.ValidationFailed, "Some fields need fixing.").
+				WithFields(map[string]string{"file": "is too large (max 2 MB)"})
+		case errors.Is(err, http.ErrMissingFile), errors.Is(err, http.ErrNotMultipart):
+			return fileError("is required")
+		}
+		return fileError("could not be read")
+	}
+	if !strings.EqualFold(filepath.Ext(fh.Filename), ".xlsx") {
+		return fileError("must be an .xlsx file")
+	}
+	f, err := fh.Open()
+	if err != nil {
+		return fileError("could not be read")
+	}
+	defer f.Close()
+	magic := make([]byte, 4)
+	if _, err := io.ReadFull(f, magic); err != nil || !bytes.Equal(magic, []byte("PK\x03\x04")) {
+		return fileError("must be an .xlsx file")
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fileError("could not be read")
+	}
+	res, err := h.svc.Import(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), f, dryRun)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, res)
+	return nil
+}
+
+func (h *handler) template(c *gin.Context) error {
+	b, err := Template()
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	c.Header("Cache-Control", "private, max-age=86400")
+	c.Header("Content-Disposition", `attachment; filename="cric-auction-players.xlsx"`)
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b)
 	return nil
 }
