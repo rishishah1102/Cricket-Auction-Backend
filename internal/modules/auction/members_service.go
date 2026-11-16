@@ -28,18 +28,11 @@ type MembersService struct {
 }
 
 func newMembersService(d Deps, a *repo, m *membersRepo) *MembersService {
-	s := &MembersService{client: d.Client, auctions: a, members: m, users: d.Users, act: d.Activity,
+	if d.Client == nil || d.Users == nil || d.Activity == nil || d.Teams == nil || d.TeamNames == nil || d.Ensurer == nil {
+		panic("auction: Deps is missing a required dependency")
+	}
+	return &MembersService{client: d.Client, auctions: a, members: m, users: d.Users, act: d.Activity,
 		teams: d.Teams, teamNames: d.TeamNames, ensurer: d.Ensurer}
-	if s.teams == nil {
-		s.teams = noop{}
-	}
-	if s.teamNames == nil {
-		s.teamNames = noop{}
-	}
-	if s.ensurer == nil {
-		s.ensurer = noop{}
-	}
-	return s
 }
 
 // GetMember returns the caller's membership (404 "Auction not found." when absent).
@@ -96,6 +89,36 @@ func (s *MembersService) List(ctx context.Context, auctionID bson.ObjectID) ([]M
 	return out, nil
 }
 
+// Owners returns the owner members of one team, or of every team when teamID
+// is nil. Only the matching users are fetched.
+func (s *MembersService) Owners(ctx context.Context, auctionID bson.ObjectID, teamID *bson.ObjectID) ([]MemberView, error) {
+	ms, err := s.members.listOwners(ctx, auctionID, teamID)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	ids := make([]bson.ObjectID, 0, len(ms))
+	for _, m := range ms {
+		if m.UserID != nil {
+			ids = append(ids, *m.UserID)
+		}
+	}
+	us, err := s.users.GetMany(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]MemberView, 0, len(ms))
+	for _, m := range ms {
+		v := MemberView{Member: m}
+		if m.UserID != nil {
+			if u, ok := us[*m.UserID]; ok {
+				v.Name, v.PhotoURL = u.Name, u.PhotoURL
+			}
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
 // checkTeam parses a team id and confirms it exists in the auction.
 func (s *MembersService) checkTeam(ctx context.Context, auctionID bson.ObjectID, raw string) (bson.ObjectID, error) {
 	id, err := bson.ObjectIDFromHex(raw)
@@ -122,30 +145,23 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 	if !in.Role.Valid() {
 		return Member{}, apperr.Validation(map[string]string{"role": "must be one of: admin, owner, viewer"})
 	}
-	var teamID *bson.ObjectID
-	if in.Role == RoleOwner {
-		if in.TeamID == nil || *in.TeamID == "" {
-			return Member{}, apperr.Validation(map[string]string{"teamId": "is required for an owner"})
-		}
-		id, err := s.checkTeam(ctx, auctionID, *in.TeamID)
-		if err != nil {
-			return Member{}, err
-		}
-		teamID = &id
-	} else if in.TeamID != nil && *in.TeamID != "" {
+	rawTeam := ""
+	if in.TeamID != nil {
+		rawTeam = *in.TeamID
+	}
+	if in.Role == RoleOwner && rawTeam == "" {
+		return Member{}, apperr.Validation(map[string]string{"teamId": "is required for an owner"})
+	}
+	if in.Role != RoleOwner && rawTeam != "" {
 		return Member{}, apperr.Validation(map[string]string{"teamId": "only owners have a team"})
 	}
 
-	a, err := s.auctions.get(ctx, auctionID)
-	if err != nil {
-		return Member{}, err
-	}
 	existing, found, err := s.users.FindByEmail(ctx, email)
 	if err != nil {
 		return Member{}, err
 	}
 	m := Member{
-		ID: bson.NewObjectID(), AuctionID: auctionID, Email: email, Role: in.Role, TeamID: teamID,
+		ID: bson.NewObjectID(), AuctionID: auctionID, Email: email, Role: in.Role,
 		JoinedAt: mongox.Now(), InvitedBy: actorID,
 	}
 	if found {
@@ -153,6 +169,22 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 		m.UserID = &uid
 	}
 	err = mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+		// Touching the auction first serialises this invite against team
+		// deletion (which also touches it) and fails when the auction is gone.
+		if err := s.auctions.touch(ctx, auctionID); err != nil {
+			return err
+		}
+		a, err := s.auctions.get(ctx, auctionID)
+		if err != nil {
+			return err
+		}
+		if in.Role == RoleOwner {
+			id, err := s.checkTeam(ctx, auctionID, rawTeam)
+			if err != nil {
+				return err
+			}
+			m.TeamID = &id
+		}
 		if err := s.members.insert(ctx, m); err != nil {
 			return err
 		}
@@ -167,7 +199,7 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 	if err != nil {
 		return Member{}, wrapInternal(err)
 	}
-	record(ctx, s.act, s.users, auctionID, actorID, activity.TypeMemberInvited, bson.M{"email": email, "role": string(in.Role)})
+	s.act.RecordAs(ctx, s.users, auctionID, actorID, activity.TypeMemberInvited, bson.M{"email": email, "role": string(in.Role)})
 	return m, nil
 }
 
@@ -239,7 +271,7 @@ func (s *MembersService) Update(ctx context.Context, actorID, auctionID, memberI
 		return Member{}, wrapInternal(err)
 	}
 	if oldRole != out.Role {
-		record(ctx, s.act, s.users, auctionID, actorID, activity.TypeMemberRoleChanged,
+		s.act.RecordAs(ctx, s.users, auctionID, actorID, activity.TypeMemberRoleChanged,
 			bson.M{"email": out.Email, "from": string(oldRole), "to": string(out.Role)})
 	}
 	return out, nil
@@ -271,7 +303,7 @@ func (s *MembersService) Remove(ctx context.Context, actorID, auctionID, memberI
 	if err != nil {
 		return wrapInternal(err)
 	}
-	record(ctx, s.act, s.users, auctionID, actorID, activity.TypeMemberRemoved, bson.M{"email": removed.Email})
+	s.act.RecordAs(ctx, s.users, auctionID, actorID, activity.TypeMemberRemoved, bson.M{"email": removed.Email})
 	return nil
 }
 

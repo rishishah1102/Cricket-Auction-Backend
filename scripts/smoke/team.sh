@@ -37,6 +37,12 @@ expect 201 .data.color '#F5B700'
 expect 201 .data.version 1
 TID="$(jq -r .data.id <<<"$LAST_BODY")"
 
+echo "== malformed team id is a 404; non-Cloudinary logo is rejected"
+req GET "/auctions/$AID/teams/not-an-id" "" "$TA"
+expect 404 .error.code NOT_FOUND
+req POST "/auctions/$AID/teams" '{"name":"Logo Team","logoUrl":"https://evil.test/l.png"}' "$TA"
+expect 422 '.error.fields.logoUrl | test("hosted on")' true
+
 echo "== duplicates"
 req POST "/auctions/$AID/teams" '{"name":"Thunder XI"}' "$TA"
 expect 409 .error.code ALREADY_EXISTS

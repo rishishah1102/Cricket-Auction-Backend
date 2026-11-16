@@ -21,6 +21,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/workspace"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
@@ -40,16 +41,7 @@ func (l *latePlayers) DeleteByAuction(ctx context.Context, auctionID bson.Object
 type squadAdapter struct{ p *latePlayers }
 
 func (a squadAdapter) ListByTeam(ctx context.Context, auctionID, teamID bson.ObjectID) ([]team.PlayerSummary, error) {
-	ps, err := a.p.svc.ListByTeam(ctx, auctionID, teamID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]team.PlayerSummary, len(ps))
-	for i, p := range ps {
-		out[i] = team.PlayerSummary{ID: p.ID, Number: p.Number, Name: p.Name, Role: p.Role,
-			Overseas: p.Overseas, Price: p.Price, PhotoURL: p.PhotoURL}
-	}
-	return out, nil
+	return a.p.svc.ListByTeam(ctx, auctionID, teamID)
 }
 
 // cascaders runs each cascade in order with the same (transaction) context.
@@ -92,7 +84,8 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 	}
 
 	players := &latePlayers{}
-	userSvc := user.NewService(db, cfg.CloudinaryHost)
+	images := media.NewValidator(cfg.CloudinaryHost)
+	userSvc := user.NewService(db, images)
 	issuer := auth.NewIssuer(cfg.JWTSecret)
 	authSvc := auth.NewService(db, userSvc, issuer, mailer, cfg.OTPSecret)
 	requireAuth := auth.RequireAuth(issuer)
@@ -109,17 +102,17 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 
 	teamSvc := team.NewService(team.Deps{
 		Client: client, DB: db, Users: userSvc, Activity: activityRepo,
-		Squads: squadAdapter{players},
+		Squads: squadAdapter{players}, Media: images,
 	})
 	auctionMod := auction.NewModule(auction.Deps{
 		Client: client, DB: db, Users: userSvc, Activity: activityRepo,
 		PurseSyncer: teamSvc, Teams: teamSvc, TeamNames: teamSvc,
-		Ensurer: players, Cascader: cascaders{players, teamSvc},
+		Ensurer: players, Cascader: cascaders{players, teamSvc}, Media: images,
 	}, requireAuth)
 	teamSvc.Bind(auctionMod.Service, auctionMod.Members)
 	playerSvc := player.NewService(player.Deps{
 		Client: client, DB: db, Auctions: auctionMod.Service, Users: userSvc, Activity: activityRepo,
-		Squad: teamSvc,
+		Squad: teamSvc, Media: images,
 	})
 	players.svc = playerSvc
 	authSvc.SetSignInHook(auctionMod.Service)

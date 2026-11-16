@@ -20,6 +20,7 @@ const (
 	OTPExpired           = "OTP_EXPIRED"
 	OTPTooManyAttempts   = "OTP_TOO_MANY_ATTEMPTS"
 	PurseExceeded        = "PURSE_EXCEEDED"
+	PurseBelowSpent      = "PURSE_BELOW_SPENT"
 	SquadFull            = "SQUAD_FULL"
 	OverseasLimit        = "OVERSEAS_LIMIT"
 	BidTooLow            = "BID_TOO_LOW"

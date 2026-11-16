@@ -27,9 +27,9 @@ type Teams interface {
 	List(ctx context.Context, auctionID bson.ObjectID) ([]team.Team, error)
 }
 
-// Members lists an auction's members.
+// Members lists an auction's owners.
 type Members interface {
-	List(ctx context.Context, auctionID bson.ObjectID) ([]auction.MemberView, error)
+	Owners(ctx context.Context, auctionID bson.ObjectID, teamID *bson.ObjectID) ([]auction.MemberView, error)
 }
 
 // Activity reads the newest activity entries.
@@ -99,7 +99,7 @@ func (s *Service) Get(ctx context.Context, auctionID bson.ObjectID) (Hub, error)
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() (err error) { a, err = s.d.Auctions.Get(gctx, auctionID); return })
 	g.Go(func() (err error) { teams, err = s.d.Teams.List(gctx, auctionID); return })
-	g.Go(func() (err error) { members, err = s.d.Members.List(gctx, auctionID); return })
+	g.Go(func() (err error) { members, err = s.d.Members.Owners(gctx, auctionID, nil); return })
 	g.Go(func() (err error) { recent, err = s.d.Activity.Recent(gctx, auctionID, recentLimit); return })
 	g.Go(func() (err error) { overseas, err = s.d.Players.CountOverseas(gctx, auctionID); return })
 	if err := g.Wait(); err != nil {
@@ -109,7 +109,7 @@ func (s *Service) Get(ctx context.Context, auctionID bson.ObjectID) (Hub, error)
 	owners := map[bson.ObjectID]int{}
 	total := 0
 	for _, m := range members {
-		if m.Role == auction.RoleOwner && m.TeamID != nil {
+		if m.TeamID != nil {
 			owners[*m.TeamID]++
 			total++
 		}

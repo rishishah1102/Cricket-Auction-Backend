@@ -60,17 +60,6 @@ type Player struct {
 	UpdatedAt    time.Time      `bson:"updatedAt" json:"updatedAt"`
 }
 
-// PlayerSummary is the squad-view projection of a player sold to a team.
-type PlayerSummary struct {
-	ID       bson.ObjectID `json:"id"`
-	Number   int           `json:"number"`
-	Name     string        `json:"name"`
-	Role     cricket.Role  `json:"role"`
-	Overseas bool          `json:"overseas"`
-	PhotoURL string        `json:"photoUrl"`
-	Price    money.Cr      `json:"price"`
-}
-
 // Input is the data for a new player. BasePrice nil means the auction default.
 type Input struct {
 	Name         string

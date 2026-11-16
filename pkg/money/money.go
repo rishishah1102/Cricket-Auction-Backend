@@ -4,10 +4,12 @@ package money
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
 // Cr is an amount in hundredths of a crore: 125 is 1.25 Cr.
@@ -61,6 +63,25 @@ func (c *Cr) UnmarshalJSON(b []byte) error {
 	}
 	*c = v
 	return nil
+}
+
+// ParseField reads a crore amount from a JSON number for a request field. A
+// bad amount is recorded in fields under key and zero is returned.
+func ParseField(n json.Number, key string, fields map[string]string) Cr {
+	s := n.String()
+	switch {
+	case s == "":
+		fields[key] = "is required"
+		return 0
+	case strings.HasPrefix(s, "-"):
+		fields[key] = "must be zero or more"
+		return 0
+	}
+	v, err := ParseCr(s)
+	if err != nil {
+		fields[key] = ErrFormat.Error()
+	}
+	return v
 }
 
 // Format renders the amount for display, e.g. "₹1.25 Cr".

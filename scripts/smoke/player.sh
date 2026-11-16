@@ -33,6 +33,10 @@ CODE="$(jq -r .data.code <<<"$LAST_BODY")"
 req POST /auctions/join "{\"code\":\"$CODE\"}" "$TC"
 expect 200 .data.role viewer
 
+echo "== non-Cloudinary photo is rejected"
+req POST "/auctions/$AID/players" '{"name":"Photo Guy","role":"batter","photoUrl":"https://evil.test/p.png"}' "$TA"
+expect 422 '.error.fields.photoUrl | test("hosted on")' true
+
 echo "== create 3: numbers 1,2,3; default base price"
 for n in "Virat K" "Rohit S" "Jasprit B"; do
   req POST "/auctions/$AID/players" "{\"name\":\"$n\",\"role\":\"batter\"}" "$TA"

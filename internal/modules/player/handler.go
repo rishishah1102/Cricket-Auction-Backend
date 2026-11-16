@@ -23,26 +23,6 @@ import (
 
 type handler struct{ svc *Service }
 
-const decimalsMsg = "must be in crore with at most 2 decimals"
-
-// parseCr reads a crore amount; a bad amount is reported on its own field.
-func parseCr(n json.Number, key string, fields map[string]string) money.Cr {
-	s := n.String()
-	switch {
-	case s == "":
-		fields[key] = "is required"
-		return 0
-	case strings.HasPrefix(s, "-"):
-		fields[key] = "must be zero or more"
-		return 0
-	}
-	v, err := money.ParseCr(s)
-	if err != nil {
-		fields[key] = decimalsMsg
-	}
-	return v
-}
-
 type statsBody struct {
 	Matches    int     `json:"matches" binding:"min=0,max=100000"`
 	Runs       int     `json:"runs" binding:"min=0,max=1000000"`
@@ -81,7 +61,7 @@ func (h *handler) create(c *gin.Context) error {
 	}
 	if b.BasePrice != nil {
 		fields := map[string]string{}
-		v := parseCr(*b.BasePrice, "basePrice", fields)
+		v := money.ParseField(*b.BasePrice, "basePrice", fields)
 		if len(fields) > 0 {
 			return apperr.Validation(fields)
 		}
@@ -185,7 +165,7 @@ func (h *handler) update(c *gin.Context) error {
 	}
 	if b.BasePrice != nil {
 		fields := map[string]string{}
-		v := parseCr(*b.BasePrice, "basePrice", fields)
+		v := money.ParseField(*b.BasePrice, "basePrice", fields)
 		if len(fields) > 0 {
 			return apperr.Validation(fields)
 		}

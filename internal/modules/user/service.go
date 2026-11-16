@@ -2,7 +2,6 @@ package user
 
 import (
 	"context"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -11,6 +10,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
@@ -28,12 +28,15 @@ var profileEnums = map[string][]string{
 
 // Service holds user business rules.
 type Service struct {
-	repo           *repo
-	cloudinaryHost string
+	repo  *repo
+	media *media.Validator
 }
 
-func NewService(db *mongo.Database, cloudinaryHost string) *Service {
-	return &Service{repo: newRepo(db), cloudinaryHost: cloudinaryHost}
+func NewService(db *mongo.Database, m *media.Validator) *Service {
+	if m == nil {
+		panic("user: media validator is required")
+	}
+	return &Service{repo: newRepo(db), media: m}
 }
 
 // FindOrCreate returns the user for email, creating it on first sign-in.
@@ -84,8 +87,8 @@ func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in Update
 		}
 	}
 	if in.PhotoURL != nil {
-		if *in.PhotoURL != "" && !s.validPhotoURL(*in.PhotoURL) {
-			fields["photoUrl"] = "must be an https image hosted on " + s.cloudinaryHost
+		if *in.PhotoURL != "" && !s.media.Valid(*in.PhotoURL) {
+			fields["photoUrl"] = s.media.Message()
 		} else {
 			set = append(set, bson.E{Key: "photoUrl", Value: *in.PhotoURL})
 		}
@@ -132,17 +135,6 @@ func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in Update
 		}
 	}
 	return u, nil
-}
-
-func (s *Service) validPhotoURL(raw string) bool {
-	if len(raw) > 500 {
-		return false
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
-		return false
-	}
-	return u.Scheme == "https" && u.Hostname() == s.cloudinaryHost && u.User == nil && u.Port() == ""
 }
 
 func oneOf(v string, allowed []string) bool {

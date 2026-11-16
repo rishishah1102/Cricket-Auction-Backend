@@ -3,7 +3,6 @@ package auction
 import (
 	"encoding/json"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -39,34 +38,15 @@ type rulesBody struct {
 	ReserveForMinSquad *bool            `json:"reserveForMinSquad"`
 }
 
-const decimalsMsg = "must be in crore with at most 2 decimals"
-
-func parseCr(n json.Number, key string, fields map[string]string) money.Cr {
-	s := n.String()
-	switch {
-	case s == "":
-		fields[key] = "is required"
-		return 0
-	case strings.HasPrefix(s, "-"):
-		fields[key] = "must be zero or more"
-		return 0
-	}
-	v, err := money.ParseCr(s)
-	if err != nil {
-		fields[key] = decimalsMsg
-	}
-	return v
-}
-
 // apply overlays the provided fields on base.
 func (b *rulesBody) apply(base Rules) (Rules, error) {
 	fields := map[string]string{}
 	r := base
 	if b.Purse != nil {
-		r.Purse = parseCr(*b.Purse, "rules.purse", fields)
+		r.Purse = money.ParseField(*b.Purse, "rules.purse", fields)
 	}
 	if b.BasePrice != nil {
-		r.BasePrice = parseCr(*b.BasePrice, "rules.basePrice", fields)
+		r.BasePrice = money.ParseField(*b.BasePrice, "rules.basePrice", fields)
 	}
 	if b.SquadMin != nil {
 		r.SquadMin = *b.SquadMin
@@ -88,8 +68,8 @@ func (b *rulesBody) apply(base Rules) (Rules, error) {
 		for i, in := range *b.Increments {
 			k := "rules.increments[" + strconv.Itoa(i) + "]"
 			r.Increments = append(r.Increments, Increment{
-				UpTo: parseCr(in.UpTo, k+".upTo", fields),
-				Step: parseCr(in.Step, k+".step", fields),
+				UpTo: money.ParseField(in.UpTo, k+".upTo", fields),
+				Step: money.ParseField(in.Step, k+".step", fields),
 			})
 		}
 	}

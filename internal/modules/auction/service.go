@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"unicode/utf8"
 
@@ -16,6 +15,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
 )
@@ -47,8 +47,7 @@ type TeamNames interface {
 	Names(ctx context.Context, auctionID bson.ObjectID, ids []bson.ObjectID) (map[bson.ObjectID]string, error)
 }
 
-// Deps are the collaborators of the auction module. Nil cross-module
-// interfaces fall back to no-ops until their modules exist.
+// Deps are the collaborators of the auction module. All are required.
 type Deps struct {
 	Client   *mongo.Client
 	DB       *mongo.Database
@@ -60,6 +59,7 @@ type Deps struct {
 	Cascader    Cascader
 	Teams       TeamChecker
 	TeamNames   TeamNames
+	Media       *media.Validator
 }
 
 func isDup(err error) bool { return mongox.IsDuplicateKey(err) }
@@ -74,58 +74,20 @@ type Service struct {
 	syncer  TeamPurseSyncer
 	ensurer MemberPlayerEnsurer
 	cascade Cascader
+	media   *media.Validator
 }
 
 func newService(d Deps, r *repo, m *membersRepo) *Service {
-	s := &Service{client: d.Client, repo: r, members: m, users: d.Users, act: d.Activity,
-		syncer: d.PurseSyncer, ensurer: d.Ensurer, cascade: d.Cascader}
-	if s.syncer == nil {
-		s.syncer = noop{}
+	if d.Client == nil || d.Users == nil || d.Activity == nil || d.PurseSyncer == nil ||
+		d.Ensurer == nil || d.Cascader == nil || d.Media == nil {
+		panic("auction: Deps is missing a required dependency")
 	}
-	if s.ensurer == nil {
-		s.ensurer = noop{}
-	}
-	if s.cascade == nil {
-		s.cascade = noop{}
-	}
-	return s
-}
-
-// noop satisfies every consumer interface until Tasks 9-10 provide the real ones.
-type noop struct{}
-
-func (noop) SyncPurse(context.Context, bson.ObjectID, money.Cr) error           { return nil }
-func (noop) EnsureForMember(context.Context, bson.ObjectID, user.User) error    { return nil }
-func (noop) DeleteByAuction(context.Context, bson.ObjectID) error               { return nil }
-func (noop) Exists(context.Context, bson.ObjectID, bson.ObjectID) (bool, error) { return true, nil }
-func (noop) Names(context.Context, bson.ObjectID, []bson.ObjectID) (map[bson.ObjectID]string, error) {
-	return map[bson.ObjectID]string{}, nil
-}
-
-// record writes an activity entry (best-effort), naming the actor.
-func record(ctx context.Context, act *activity.Repo, users *user.Service, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
-	if act == nil {
-		return
-	}
-	if data == nil {
-		data = bson.M{}
-	}
-	if u, err := users.Get(ctx, actorID); err == nil && u.Name != "" {
-		data["actorName"] = u.Name
-	}
-	act.Record(ctx, auctionID, actorID, typ, data)
+	return &Service{client: d.Client, repo: r, members: m, users: d.Users, act: d.Activity,
+		syncer: d.PurseSyncer, ensurer: d.Ensurer, cascade: d.Cascader, media: d.Media}
 }
 
 func (s *Service) record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
-	record(ctx, s.act, s.users, auctionID, actorID, typ, data)
-}
-
-func (s *Service) validImageURL(raw string) bool {
-	if len(raw) > 500 {
-		return false
-	}
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+	s.act.RecordAs(ctx, s.users, auctionID, actorID, typ, data)
 }
 
 func validName(name string) bool {
@@ -143,8 +105,8 @@ func (s *Service) Create(ctx context.Context, userID bson.ObjectID, in CreateInp
 	if in.Kind != KindFantasy && in.Kind != KindLocal {
 		fields["kind"] = "must be one of: fantasy, local"
 	}
-	if in.ImageURL != "" && !s.validImageURL(in.ImageURL) {
-		fields["imageUrl"] = "must be an https URL"
+	if in.ImageURL != "" && !s.media.Valid(in.ImageURL) {
+		fields["imageUrl"] = s.media.Message()
 	}
 	rules := DefaultRules()
 	if in.Rules != nil {
@@ -207,8 +169,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID bson.ObjectID, 
 		}
 	}
 	if in.ImageURL != nil {
-		if *in.ImageURL != "" && !s.validImageURL(*in.ImageURL) {
-			fields["imageUrl"] = "must be an https URL"
+		if *in.ImageURL != "" && !s.media.Valid(*in.ImageURL) {
+			fields["imageUrl"] = s.media.Message()
 		} else {
 			set = append(set, bson.E{Key: "imageUrl", Value: *in.ImageURL})
 		}

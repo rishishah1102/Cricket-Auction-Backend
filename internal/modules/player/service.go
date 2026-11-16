@@ -3,7 +3,6 @@ package player
 import (
 	"context"
 	"errors"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -14,7 +13,9 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
@@ -41,8 +42,7 @@ type SquadChanger interface {
 	ApplySquadChange(ctx context.Context, auctionID, teamID bson.ObjectID, spentDelta money.Cr, role cricket.Role, overseas bool, sign int) error
 }
 
-// Deps are the collaborators of the player service. A nil Squad falls back to
-// a no-op until the team module is wired in.
+// Deps are the collaborators of the player service. All are required.
 type Deps struct {
 	Client   *mongo.Client
 	DB       *mongo.Database
@@ -50,6 +50,7 @@ type Deps struct {
 	Users    *user.Service
 	Activity *activity.Repo
 	Squad    SquadChanger
+	Media    *media.Validator
 }
 
 // Service holds player business rules.
@@ -60,30 +61,20 @@ type Service struct {
 	users    *user.Service
 	act      *activity.Repo
 	squad    SquadChanger
+	media    *media.Validator
 }
 
 // NewService builds the player service.
 func NewService(d Deps) *Service {
-	s := &Service{client: d.Client, repo: newRepo(d.DB), auctions: d.Auctions, users: d.Users, act: d.Activity, squad: d.Squad}
-	if s.squad == nil {
-		// Release refunds team purses through SquadChanger; running without it
-		// would silently skip refunds, so fail at startup instead.
-		panic("player: Deps.Squad (SquadChanger) is required")
+	if d.Client == nil || d.Auctions == nil || d.Users == nil || d.Activity == nil || d.Squad == nil || d.Media == nil {
+		panic("player: Deps is missing a required dependency")
 	}
-	return s
+	return &Service{client: d.Client, repo: newRepo(d.DB), auctions: d.Auctions, users: d.Users, act: d.Activity,
+		squad: d.Squad, media: d.Media}
 }
 
 func (s *Service) record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
-	if s.act == nil {
-		return
-	}
-	if data == nil {
-		data = bson.M{}
-	}
-	if u, err := s.users.Get(ctx, actorID); err == nil && u.Name != "" {
-		data["actorName"] = u.Name
-	}
-	s.act.Record(ctx, auctionID, actorID, typ, data)
+	s.act.RecordAs(ctx, s.users, auctionID, actorID, typ, data)
 }
 
 // inTx runs fn in the caller's transaction when ctx has one, else in a new one.
@@ -92,14 +83,6 @@ func (s *Service) inTx(ctx context.Context, fn func(ctx context.Context) error) 
 		return fn(ctx)
 	}
 	return mongox.WithTx(ctx, s.client, fn)
-}
-
-func validImageURL(raw string) bool {
-	if len(raw) > 500 {
-		return false
-	}
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 func validName(name string) bool {
@@ -132,7 +115,7 @@ func (s *Service) insertNext(ctx context.Context, p *Player) error {
 
 // validateInput checks the rules shared by Create and the Excel import and
 // returns the trimmed name and parsed role.
-func validateInput(in Input) (string, cricket.Role, map[string]string) {
+func validateInput(in Input, mv *media.Validator) (string, cricket.Role, map[string]string) {
 	fields := map[string]string{}
 	name := strings.TrimSpace(in.Name)
 	if !validName(name) {
@@ -142,15 +125,15 @@ func validateInput(in Input) (string, cricket.Role, map[string]string) {
 	if !ok {
 		fields["role"] = "must be one of: batter, bowler, allrounder, keeper"
 	}
-	if in.PhotoURL != "" && !validImageURL(in.PhotoURL) {
-		fields["photoUrl"] = "must be an https URL"
+	if in.PhotoURL != "" && !mv.Valid(in.PhotoURL) {
+		fields["photoUrl"] = mv.Message()
 	}
 	return name, role, fields
 }
 
 // Create adds a player to the auction with the next number.
 func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, in Input) (Player, error) {
-	name, role, fields := validateInput(in)
+	name, role, fields := validateInput(in, s.media)
 	if len(fields) > 0 {
 		return Player{}, apperr.Validation(fields)
 	}
@@ -256,8 +239,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 			newRole = r
 		}
 	}
-	if patch.PhotoURL != nil && *patch.PhotoURL != "" && !validImageURL(*patch.PhotoURL) {
-		fields["photoUrl"] = "must be an https URL"
+	if patch.PhotoURL != nil && *patch.PhotoURL != "" && !s.media.Valid(*patch.PhotoURL) {
+		fields["photoUrl"] = s.media.Message()
 	}
 	if len(fields) > 0 {
 		return Player{}, apperr.Validation(fields)
@@ -407,14 +390,14 @@ func (s *Service) Release(ctx context.Context, actorID, auctionID, playerID bson
 }
 
 // ListByTeam returns the players sold to a team (the team module's SquadReader).
-func (s *Service) ListByTeam(ctx context.Context, auctionID, teamID bson.ObjectID) ([]PlayerSummary, error) {
+func (s *Service) ListByTeam(ctx context.Context, auctionID, teamID bson.ObjectID) ([]team.PlayerSummary, error) {
 	ps, err := s.repo.listByTeam(ctx, auctionID, teamID)
 	if err != nil {
 		return nil, apperr.Internal(err)
 	}
-	out := make([]PlayerSummary, 0, len(ps))
+	out := make([]team.PlayerSummary, 0, len(ps))
 	for _, p := range ps {
-		sum := PlayerSummary{ID: p.ID, Number: p.Number, Name: p.Name, Role: p.Role, Overseas: p.Overseas, PhotoURL: p.PhotoURL}
+		sum := team.PlayerSummary{ID: p.ID, Number: p.Number, Name: p.Name, Role: p.Role, Overseas: p.Overseas, PhotoURL: p.PhotoURL}
 		if p.Sale != nil {
 			sum.Price = p.Sale.Price
 		}
@@ -435,13 +418,6 @@ func (s *Service) CountOverseas(ctx context.Context, auctionID bson.ObjectID) (i
 // EnsureForMember idempotently creates the player linked to a local-auction
 // member. It joins the caller's transaction when there is one.
 func (s *Service) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, u user.User) error {
-	exists, err := s.repo.existsForUser(ctx, auctionID, u.ID)
-	if err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
 	a, err := s.auctions.Get(ctx, auctionID)
 	if err != nil {
 		return err
@@ -458,30 +434,19 @@ func (s *Service) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, 
 	uid := u.ID
 	now := mongox.Now()
 	return s.inTx(ctx, func(ctx context.Context) error {
+		// A racing caller is serialised by the auction write lock inside
+		// insertNext; the driver's retry then finds the winner here.
+		exists, err := s.repo.existsForUser(ctx, auctionID, u.ID)
+		if err != nil || exists {
+			return err
+		}
 		p := Player{
 			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, NameLower: strings.ToLower(name),
 			Role: role, BattingStyle: u.Profile.BattingStyle, BowlingStyle: bowling,
 			BasePrice: a.Rules.BasePrice, PhotoURL: u.PhotoURL, UserID: &uid, Status: StatusUpcoming,
 			Version: 1, CreatedAt: now, UpdatedAt: now,
 		}
-		// Re-check inside the transaction: the auction write lock taken by
-		// insertNext serialises racing callers, and a retry sees the winner.
-		if err := s.auctions.IncCounts(ctx, auctionID, map[string]int{"players": 1}); err != nil {
-			return err
-		}
-		if exists, err := s.repo.existsForUser(ctx, auctionID, u.ID); err != nil || exists {
-			if exists {
-				// undo the count bump: the player already existed
-				return s.auctions.IncCounts(ctx, auctionID, map[string]int{"players": -1})
-			}
-			return err
-		}
-		max, err := s.repo.maxNumber(ctx, auctionID)
-		if err != nil {
-			return err
-		}
-		p.Number = max + 1
-		return s.repo.insert(ctx, p)
+		return s.insertNext(ctx, &p)
 	})
 }
 

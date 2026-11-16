@@ -61,6 +61,25 @@ func (r *membersRepo) list(ctx context.Context, auctionID bson.ObjectID) ([]Memb
 	return out, nil
 }
 
+// listOwners returns the owner members of an auction, optionally of one team.
+func (r *membersRepo) listOwners(ctx context.Context, auctionID bson.ObjectID, teamID *bson.ObjectID) ([]Member, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	filter := bson.D{{Key: "auctionId", Value: auctionID}, {Key: "role", Value: RoleOwner}}
+	if teamID != nil {
+		filter = append(filter, bson.E{Key: "teamId", Value: *teamID})
+	}
+	cur, err := r.c.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "joinedAt", Value: 1}}).SetLimit(1000))
+	if err != nil {
+		return nil, err
+	}
+	var out []Member
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // listByUser returns a user's memberships, newest first.
 func (r *membersRepo) listByUser(ctx context.Context, userID bson.ObjectID) ([]Member, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)

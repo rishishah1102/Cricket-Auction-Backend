@@ -2,12 +2,13 @@ package team
 
 import (
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
-	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
 type handler struct{ svc *Service }
@@ -51,7 +52,7 @@ func (h *handler) list(c *gin.Context) error {
 }
 
 func (h *handler) get(c *gin.Context) error {
-	id, err := mongox.ParseID(c.Param("teamId"), "teamId")
+	id, err := teamID(c)
 	if err != nil {
 		return err
 	}
@@ -64,7 +65,7 @@ func (h *handler) get(c *gin.Context) error {
 }
 
 func (h *handler) update(c *gin.Context) error {
-	id, err := mongox.ParseID(c.Param("teamId"), "teamId")
+	id, err := teamID(c)
 	if err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (h *handler) update(c *gin.Context) error {
 }
 
 func (h *handler) delete(c *gin.Context) error {
-	id, err := mongox.ParseID(c.Param("teamId"), "teamId")
+	id, err := teamID(c)
 	if err != nil {
 		return err
 	}
@@ -91,4 +92,12 @@ func (h *handler) delete(c *gin.Context) error {
 	}
 	respond.NoContent(c)
 	return nil
+}
+
+func teamID(c *gin.Context) (bson.ObjectID, error) {
+	id, err := bson.ObjectIDFromHex(c.Param("teamId"))
+	if err != nil {
+		return bson.ObjectID{}, apperr.NotFound("team")
+	}
+	return id, nil
 }

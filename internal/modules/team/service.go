@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -16,6 +15,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
@@ -27,9 +27,9 @@ type AuctionReader interface {
 	IncCounts(ctx context.Context, auctionID bson.ObjectID, deltas map[string]int) error
 }
 
-// MemberStore reads members and demotes owners (implemented by auction.MembersService).
+// MemberStore reads owners and demotes owners (implemented by auction.MembersService).
 type MemberStore interface {
-	List(ctx context.Context, auctionID bson.ObjectID) ([]auction.MemberView, error)
+	Owners(ctx context.Context, auctionID bson.ObjectID, teamID *bson.ObjectID) ([]auction.MemberView, error)
 	DemoteTeamOwners(ctx context.Context, auctionID, teamID bson.ObjectID) error
 }
 
@@ -44,7 +44,8 @@ type Deps struct {
 	DB       *mongo.Database
 	Users    *user.Service
 	Activity *activity.Repo
-	Squads   SquadReader // nil: squads are reported empty
+	Squads   SquadReader
+	Media    *media.Validator
 }
 
 // Service holds team business rules.
@@ -56,22 +57,16 @@ type Service struct {
 	auctions AuctionReader
 	members  MemberStore
 	squads   SquadReader
+	media    *media.Validator
 }
 
 // NewService builds the team service.
 func NewService(d Deps) *Service {
-	s := &Service{client: d.Client, repo: newRepo(d.DB), users: d.Users, act: d.Activity,
-		squads: d.Squads}
-	if s.squads == nil {
-		s.squads = noopSquads{}
+	if d.Client == nil || d.Users == nil || d.Activity == nil || d.Squads == nil || d.Media == nil {
+		panic("team: Deps is missing a required dependency")
 	}
-	return s
-}
-
-type noopSquads struct{}
-
-func (noopSquads) ListByTeam(context.Context, bson.ObjectID, bson.ObjectID) ([]PlayerSummary, error) {
-	return []PlayerSummary{}, nil
+	return &Service{client: d.Client, repo: newRepo(d.DB), users: d.Users, act: d.Activity,
+		squads: d.Squads, media: d.Media}
 }
 
 // palette is the fixed Floodlights team palette.
@@ -86,14 +81,6 @@ var (
 func validName(n string) bool {
 	c := utf8.RuneCountInString(n)
 	return c >= 2 && c <= 40
-}
-
-func validLogo(raw string) bool {
-	if len(raw) > 500 {
-		return false
-	}
-	u, err := url.Parse(raw)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
 }
 
 // deriveShortCode takes the initials of the name's words ("Thunder XI" ->
@@ -141,13 +128,7 @@ func wrapInternal(err error) error {
 }
 
 func (s *Service) record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
-	if s.act == nil {
-		return
-	}
-	if u, err := s.users.Get(ctx, actorID); err == nil && u.Name != "" {
-		data["actorName"] = u.Name
-	}
-	s.act.Record(ctx, auctionID, actorID, typ, data)
+	s.act.RecordAs(ctx, s.users, auctionID, actorID, typ, data)
 }
 
 // Create adds a team to the auction with the auction's purse.
@@ -167,31 +148,34 @@ func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	if in.Color != "" && !colorRe.MatchString(in.Color) {
 		fields["color"] = "must be a hex color like #1a2b3c"
 	}
-	if in.LogoURL != "" && !validLogo(in.LogoURL) {
-		fields["logoUrl"] = "must be an https URL"
+	if in.LogoURL != "" && !s.media.Valid(in.LogoURL) {
+		fields["logoUrl"] = s.media.Message()
 	}
 	if len(fields) > 0 {
 		return Team{}, apperr.Validation(fields)
 	}
 
-	a, err := s.auctions.Get(ctx, auctionID)
-	if err != nil {
-		return Team{}, err
-	}
-	n, err := s.repo.count(ctx, auctionID)
-	if err != nil {
-		return Team{}, apperr.Internal(err)
-	}
-	color := in.Color
-	if color == "" {
-		color = palette[int(n)%len(palette)]
-	}
-	now := mongox.Now()
-	t := Team{
-		ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, ShortCode: code, Color: color, LogoURL: in.LogoURL,
-		Purse: Purse{Total: a.Rules.Purse}, Version: 1, CreatedAt: now, UpdatedAt: now,
-	}
-	err = mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+	var t Team
+	err := mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+		// Read the purse and team count inside the transaction so a retry or a
+		// concurrent rules change cannot leave a stale total on the new team.
+		a, err := s.auctions.Get(ctx, auctionID)
+		if err != nil {
+			return err
+		}
+		n, err := s.repo.count(ctx, auctionID)
+		if err != nil {
+			return err
+		}
+		color := in.Color
+		if color == "" {
+			color = palette[int(n)%len(palette)]
+		}
+		now := mongox.Now()
+		t = Team{
+			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, ShortCode: code, Color: color, LogoURL: in.LogoURL,
+			Purse: Purse{Total: a.Rules.Purse}, Version: 1, CreatedAt: now, UpdatedAt: now,
+		}
 		if err := s.repo.insert(ctx, t); err != nil {
 			return err
 		}
@@ -219,15 +203,13 @@ func (s *Service) Get(ctx context.Context, auctionID, teamID bson.ObjectID) (Tea
 	if err != nil {
 		return TeamDetail{}, err
 	}
-	ms, err := s.members.List(ctx, auctionID)
+	ms, err := s.members.Owners(ctx, auctionID, &teamID)
 	if err != nil {
 		return TeamDetail{}, err
 	}
-	owners := []OwnerView{}
+	owners := make([]OwnerView, 0, len(ms))
 	for _, m := range ms {
-		if m.Role == auction.RoleOwner && m.TeamID != nil && *m.TeamID == teamID {
-			owners = append(owners, OwnerView{MemberID: m.ID, UserID: m.UserID, Email: m.Email, Name: m.Name, PhotoURL: m.PhotoURL})
-		}
+		owners = append(owners, OwnerView{MemberID: m.ID, UserID: m.UserID, Email: m.Email, Name: m.Name, PhotoURL: m.PhotoURL})
 	}
 	players, err := s.squads.ListByTeam(ctx, auctionID, teamID)
 	if err != nil {
@@ -267,8 +249,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, teamID bson.Ob
 		}
 	}
 	if in.LogoURL != nil {
-		if *in.LogoURL != "" && !validLogo(*in.LogoURL) {
-			fields["logoUrl"] = "must be an https URL"
+		if *in.LogoURL != "" && !s.media.Valid(*in.LogoURL) {
+			fields["logoUrl"] = s.media.Message()
 		} else {
 			set = append(set, bson.E{Key: "logoUrl", Value: *in.LogoURL})
 		}
@@ -339,7 +321,7 @@ func (s *Service) SyncPurse(ctx context.Context, auctionID bson.ObjectID, purse 
 	}
 	if n > 0 {
 		msg := "Purse can't be lower than what a team has already spent."
-		return apperr.New(http.StatusUnprocessableEntity, "PURSE_BELOW_SPENT", msg).
+		return apperr.New(http.StatusUnprocessableEntity, apperr.PurseBelowSpent, msg).
 			WithFields(map[string]string{"rules.purse": msg})
 	}
 	return nil

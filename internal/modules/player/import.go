@@ -18,6 +18,7 @@ import (
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
@@ -107,14 +108,14 @@ func parseBasePrice(raw string, def money.Cr) (money.Cr, string) {
 		if strings.TrimSpace(raw) == "" {
 			return def, ""
 		}
-		return 0, decimalsMsg
+		return 0, money.ErrFormat.Error()
 	}
 	if strings.HasPrefix(s, "-") {
 		return 0, "must be more than zero"
 	}
 	v, err := money.ParseCr(s)
 	if err != nil {
-		return 0, decimalsMsg
+		return 0, money.ErrFormat.Error()
 	}
 	if v <= 0 {
 		return 0, "must be more than zero"
@@ -203,29 +204,8 @@ var templateBytes = sync.OnceValues(buildTemplate)
 // Template returns the downloadable sheet. The result is shared; do not modify it.
 func Template() ([]byte, error) { return templateBytes() }
 
-// ParseSheet reads the first sheet of an .xlsx. It returns the valid rows as
-// inputs and a RowError for every problem found; an error means the file as a
-// whole is unusable (unreadable, no header, too many rows).
-func ParseSheet(r io.Reader, defaultBase money.Cr) ([]Input, []RowError, error) {
-	rows, errs, err := parseSheet(r, defaultBase)
-	if err != nil {
-		return nil, nil, err
-	}
-	bad := map[int]bool{}
-	for _, e := range errs {
-		bad[e.Row] = true
-	}
-	out := make([]Input, 0, len(rows))
-	for _, pr := range rows {
-		if !bad[pr.Row] {
-			out = append(out, pr.Input)
-		}
-	}
-	return out, errs, nil
-}
-
 // parseSheet returns every non-blank data row (valid or not) plus the errors.
-func parseSheet(r io.Reader, defaultBase money.Cr) ([]parsedRow, []RowError, error) {
+func parseSheet(r io.Reader, defaultBase money.Cr, mv *media.Validator) ([]parsedRow, []RowError, error) {
 	f, err := excelize.OpenReader(r, excelize.Options{UnzipSizeLimit: unzipLimit, UnzipXMLSizeLimit: unzipXMLLimit})
 	if err != nil {
 		return nil, nil, importInvalid("That file could not be read as an .xlsx workbook.")
@@ -286,7 +266,7 @@ func parseSheet(r io.Reader, defaultBase money.Cr) ([]parsedRow, []RowError, err
 		if len(out) >= maxImportRows {
 			return nil, nil, tooManyRows()
 		}
-		pr, rowErrs := parseRow(rowNum, cells, col, defaultBase)
+		pr, rowErrs := parseRow(rowNum, cells, col, defaultBase, mv)
 		// Names already seen earlier in the file (case-insensitive).
 		if name := pr.Name; name != "" {
 			key := strings.ToLower(name)
@@ -316,7 +296,7 @@ func isBlank(cells []string) bool {
 	return true
 }
 
-func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr) (parsedRow, []RowError) {
+func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr, mv *media.Validator) (parsedRow, []RowError) {
 	get := func(key string) string {
 		if i, ok := col[key]; ok && i < len(cells) {
 			return strings.TrimSpace(cells[i])
@@ -332,7 +312,7 @@ func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr)
 		BowlingStyle: get("bowlingStyle"), CricbuzzName: get("cricbuzzName"), PhotoURL: get("photoUrl"),
 	}
 	// Shared rules: name length, role, photo URL.
-	name, role, fields := validateInput(in)
+	name, role, fields := validateInput(in, mv)
 	for _, k := range []string{"name", "role", "photoUrl"} {
 		if msg, ok := fields[k]; ok {
 			if k == "name" && in.Name == "" {
@@ -383,7 +363,7 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	if err != nil {
 		return ImportResult{}, err
 	}
-	rows, errs, err := parseSheet(r, a.Rules.BasePrice)
+	rows, errs, err := parseSheet(r, a.Rules.BasePrice, s.media)
 	if err != nil {
 		return ImportResult{}, err
 	}

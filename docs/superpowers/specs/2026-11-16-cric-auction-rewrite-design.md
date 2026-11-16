@@ -294,7 +294,7 @@ Base path `/api/v1`. JSON only. Bearer access token in `Authorization`.
 ```
 - `apperr.Error{Code, Status, Message, Fields, Cause}`. Handlers return errors; one middleware writes them. Unknown errors become `INTERNAL` 500 with a generic message, and the cause is logged with the request id, never sent to the client.
 - Validation errors list every bad field at once (`VALIDATION_FAILED`, 422).
-- Stable codes the UI switches on: `UNAUTHENTICATED`, `TOKEN_EXPIRED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT` (version mismatch), `RATE_LIMITED`, `OTP_INVALID`, `OTP_EXPIRED`, `OTP_TOO_MANY_ATTEMPTS`, `PURSE_EXCEEDED`, `SQUAD_FULL`, `OVERSEAS_LIMIT`, `BID_TOO_LOW`, `LOT_CLOSED`, `RULES_LOCKED`, `TEAM_HAS_PLAYERS`, `IMPORT_INVALID`, `UPSTREAM_UNAVAILABLE`, `INTERNAL`.
+- Stable codes the UI switches on: `UNAUTHENTICATED`, `TOKEN_EXPIRED`, `FORBIDDEN`, `NOT_FOUND`, `CONFLICT` (version mismatch), `RATE_LIMITED`, `OTP_INVALID`, `OTP_EXPIRED`, `OTP_TOO_MANY_ATTEMPTS`, `PURSE_EXCEEDED`, `PURSE_BELOW_SPENT`, `SQUAD_FULL`, `OVERSEAS_LIMIT`, `BID_TOO_LOW`, `LOT_CLOSED`, `RULES_LOCKED`, `TEAM_HAS_PLAYERS`, `IMPORT_INVALID`, `UPSTREAM_UNAVAILABLE`, `INTERNAL`.
 
 ### 6.2 Routes
 

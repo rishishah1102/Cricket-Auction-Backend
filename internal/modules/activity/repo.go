@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 	"go.uber.org/zap"
 
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
@@ -77,6 +78,22 @@ func (r *Repo) Record(ctx context.Context, auctionID, actorID bson.ObjectID, typ
 	if _, err := r.coll.InsertOne(ctx, e); err != nil {
 		logx.From(ctx).Warn("activity record failed", zap.String("type", typ), zap.Error(err))
 	}
+}
+
+// ActorNamer resolves the display name of an acting user.
+type ActorNamer interface {
+	Get(ctx context.Context, id bson.ObjectID) (user.User, error)
+}
+
+// RecordAs is Record plus the actor's display name, looked up best-effort.
+func (r *Repo) RecordAs(ctx context.Context, users ActorNamer, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
+	if data == nil {
+		data = bson.M{}
+	}
+	if u, err := users.Get(ctx, actorID); err == nil && u.Name != "" {
+		data["actorName"] = u.Name
+	}
+	r.Record(ctx, auctionID, actorID, typ, data)
 }
 
 // Recent returns the newest entries of an auction, newest first. limit is

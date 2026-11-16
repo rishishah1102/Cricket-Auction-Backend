@@ -35,6 +35,16 @@ expect 201 '[.data.rules.increments[] | [.upTo,.step] | @csv] | join(" ")' '1.00
 expect 201 .data.version 1
 
 echo "== create: validation"
+echo "== image URLs must be on the configured Cloudinary host"
+req POST /auctions '{"name":"Img Cup","kind":"fantasy","imageUrl":"https://evil.test/x.png"}' "$TA"
+expect 422 .error.code VALIDATION_FAILED
+expect 422 '.error.fields.imageUrl | test("hosted on")' true
+req POST /auctions '{"name":"Img Cup","kind":"fantasy","imageUrl":"https://res.cloudinary.com/demo/image/upload/x.png"}' "$TA"
+expect 201 .data.imageUrl "https://res.cloudinary.com/demo/image/upload/x.png"
+
+echo "== readiness"
+[[ "$(curl -s -o /dev/null -w '%{http_code}' "$BASE/readyz")" == 200 ]] && { echo "   ok   readyz 200"; PASSED=$((PASSED+1)); } || { echo "   FAIL readyz"; FAILED=$((FAILED+1)); }
+
 req POST /auctions '{"name":"X Y Z","kind":"local","rules":{"purse":1,"basePrice":0.2,"squadMin":18}}' "$TA"
 expect 422 .error.code VALIDATION_FAILED
 expect 422 '.error.fields["rules.purse"] | type' string

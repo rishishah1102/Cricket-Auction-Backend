@@ -40,6 +40,7 @@ func Indexes() []mongox.IndexSpec {
 					Keys:    bson.D{{Key: "auctionId", Value: 1}, {Key: "email", Value: 1}},
 					Options: options.Index().SetUnique(true),
 				},
+				{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "role", Value: 1}, {Key: "teamId", Value: 1}}},
 				{Keys: bson.D{{Key: "userId", Value: 1}, {Key: "joinedAt", Value: -1}}},
 				// pending-invite lookup on sign-in
 				{Keys: bson.D{{Key: "email", Value: 1}}},
