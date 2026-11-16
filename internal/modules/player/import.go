@@ -5,9 +5,11 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
 )
 
@@ -25,8 +28,8 @@ const (
 	maxScannedRows  = 5000 // blank rows count here, so a huge empty sheet cannot spin
 	importBatchSize = 500
 	// Zip-bomb guards for excelize: total uncompressed size and per-XML-part size.
-	unzipLimit    = 64 << 20
-	unzipXMLLimit = 32 << 20
+	unzipLimit    = 16 << 20
+	unzipXMLLimit = 8 << 20
 )
 
 // RowError is one problem found in one spreadsheet row (1-based, as Excel shows it).
@@ -85,6 +88,8 @@ func normHeader(s string) string {
 type parsedRow struct {
 	Row   int
 	Input Input
+	Name  string // trimmed
+	Role  cricket.Role
 }
 
 // parseBasePrice reads "2", "1.5", "₹1.5 Cr" or "1.5cr".
@@ -160,14 +165,30 @@ func parseBool(raw string) bool {
 	return false
 }
 
-// textLimits mirror the binding tags of the create endpoint.
-var textLimits = []struct {
-	key   string
-	limit int
-}{
-	{"country", 60}, {"set", 40}, {"realTeam", 60}, {"battingStyle", 60},
-	{"bowlingStyle", 60}, {"cricbuzzName", 100},
-}
+// textLimits are the max lengths of the free-text columns, read from the
+// binding tags of createBody so the import and the create endpoint share one source.
+var textLimits = func() map[string]int {
+	out := map[string]int{}
+	t := reflect.TypeOf(createBody{})
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		for _, rule := range strings.Split(f.Tag.Get("binding"), ",") {
+			if v, ok := strings.CutPrefix(rule, "max="); ok && f.Type.Kind() == reflect.String {
+				if n, err := strconv.Atoi(v); err == nil {
+					out[key] = n
+				}
+			}
+		}
+	}
+	return out
+}()
+
+// templateBytes is the static template, built once.
+var templateBytes = sync.OnceValues(buildTemplate)
+
+// Template returns the downloadable sheet. The result is shared; do not modify it.
+func Template() ([]byte, error) { return templateBytes() }
 
 // ParseSheet reads the first sheet of an .xlsx. It returns the valid rows as
 // inputs and a RowError for every problem found; an error means the file as a
@@ -219,7 +240,7 @@ func parseSheet(r io.Reader, defaultBase money.Cr) ([]parsedRow, []RowError, err
 		rowNum++
 		scanned++
 		if scanned > maxScannedRows {
-			return nil, nil, tooManyRows()
+			return nil, nil, importInvalid("Sheet has too many rows; keep it under 1000 players.")
 		}
 		cells, err := it.Columns()
 		if err != nil {
@@ -254,7 +275,7 @@ func parseSheet(r io.Reader, defaultBase money.Cr) ([]parsedRow, []RowError, err
 		}
 		pr, rowErrs := parseRow(rowNum, cells, col, defaultBase)
 		// Names already seen earlier in the file (case-insensitive).
-		if name := strings.TrimSpace(pr.Input.Name); name != "" {
+		if name := pr.Name; name != "" {
 			key := strings.ToLower(name)
 			if seen[key] {
 				rowErrs = append(rowErrs, RowError{Row: rowNum, Field: "name", Message: "duplicate in file"})
@@ -298,7 +319,7 @@ func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr)
 		BowlingStyle: get("bowlingStyle"), CricbuzzName: get("cricbuzzName"), PhotoURL: get("photoUrl"),
 	}
 	// Shared rules: name length, role, photo URL.
-	_, _, fields := validateInput(in)
+	name, role, fields := validateInput(in)
 	for _, k := range []string{"name", "role", "photoUrl"} {
 		if msg, ok := fields[k]; ok {
 			if k == "name" && in.Name == "" {
@@ -310,9 +331,9 @@ func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr)
 			add(k, msg)
 		}
 	}
-	for _, t := range textLimits {
-		if utf8.RuneCountInString(get(t.key)) > t.limit {
-			add(t.key, "must be at most "+strconv.Itoa(t.limit)+" characters")
+	for _, key := range []string{"country", "set", "realTeam", "battingStyle", "bowlingStyle", "cricbuzzName"} {
+		if limit := textLimits[key]; limit > 0 && utf8.RuneCountInString(get(key)) > limit {
+			add(key, "must be at most "+strconv.Itoa(limit)+" characters")
 		}
 	}
 
@@ -339,7 +360,7 @@ func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr)
 	if m != "" {
 		add("stats.strikeRate", m)
 	}
-	return parsedRow{Row: row, Input: in}, errs
+	return parsedRow{Row: row, Input: in, Name: name, Role: role}, errs
 }
 
 // Import validates an uploaded sheet and, unless dryRun or there are errors,
@@ -360,7 +381,7 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	// Names already in the auction.
 	names := make([]string, 0, len(rows))
 	for _, pr := range rows {
-		if n := strings.ToLower(strings.TrimSpace(pr.Input.Name)); n != "" {
+		if n := strings.ToLower(pr.Name); n != "" {
 			names = append(names, n)
 		}
 	}
@@ -369,7 +390,7 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 		return ImportResult{}, apperr.Internal(err)
 	}
 	for _, pr := range rows {
-		if existing[strings.ToLower(strings.TrimSpace(pr.Input.Name))] {
+		if existing[strings.ToLower(pr.Name)] {
 			errs = append(errs, RowError{Row: pr.Row, Field: "name", Message: "already exists"})
 		}
 	}
@@ -391,7 +412,7 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	players := make([]Player, 0, len(rows))
 	for _, pr := range rows {
 		in := pr.Input
-		name, role, _ := validateInput(in)
+		name, role := pr.Name, pr.Role
 		players = append(players, Player{
 			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, NameLower: strings.ToLower(name),
 			Country: in.Country, Overseas: in.Overseas, Role: role,
@@ -434,8 +455,8 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	return res, nil
 }
 
-// Template builds the downloadable sheet: bold header, two example rows.
-func Template() ([]byte, error) {
+// buildTemplate builds the downloadable sheet: bold header, two example rows.
+func buildTemplate() ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
 	const sheet = "Players"

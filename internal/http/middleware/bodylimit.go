@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"io"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -21,14 +22,13 @@ func BodyLimit(n int64) gin.HandlerFunc {
 // RouteBodyLimit replaces the global cap on one route (for uploads) with n bytes.
 func RouteBodyLimit(n int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		body := c.Request.Body
 		if raw, ok := c.Get(rawBodyKey); ok {
-			if body, ok := raw.(interface {
-				Read([]byte) (int, error)
-				Close() error
-			}); ok {
-				c.Request.Body = http.MaxBytesReader(c.Writer, body, n)
+			if rc, ok := raw.(io.ReadCloser); ok {
+				body = rc
 			}
 		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, body, n)
 		c.Next()
 	}
 }

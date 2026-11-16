@@ -259,10 +259,6 @@ func (h *handler) importPlayers(c *gin.Context) error {
 		}
 		return fileError("could not be read")
 	}
-	if fh.Size > importMaxBytes {
-		return apperr.New(http.StatusRequestEntityTooLarge, apperr.ValidationFailed, "Some fields need fixing.").
-			WithFields(map[string]string{"file": "is too large (max 2 MB)"})
-	}
 	if !strings.EqualFold(filepath.Ext(fh.Filename), ".xlsx") {
 		return fileError("must be an .xlsx file")
 	}

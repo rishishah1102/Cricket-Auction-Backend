@@ -233,7 +233,7 @@ func (r *repo) existingNames(ctx context.Context, auctionID bson.ObjectID, lower
 	defer cancel()
 	cur, err := r.c.Find(ctx,
 		bson.D{{Key: "auctionId", Value: auctionID}, {Key: "nameLower", Value: bson.D{{Key: "$in", Value: lower}}}},
-		options.Find().SetProjection(bson.D{{Key: "nameLower", Value: 1}}))
+		options.Find().SetProjection(bson.D{{Key: "_id", Value: 0}, {Key: "nameLower", Value: 1}}))
 	if err != nil {
 		return nil, err
 	}
