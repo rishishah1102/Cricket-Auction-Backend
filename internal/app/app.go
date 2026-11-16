@@ -24,6 +24,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/realtime"
 )
 
 // latePlayers breaks the auction <-> player construction cycle: auction needs
@@ -58,8 +59,9 @@ func (cs cascaders) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID
 }
 
 // Build constructs the dependency graph and returns the handler plus a cleanup
-// that releases external connections.
-func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handler, func(context.Context), error) {
+// that releases external connections. GET /ws goes straight to the realtime
+// hub (outside gin); everything else goes to the gin engine.
+func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.ServeMux, func(context.Context), error) {
 	connCtx, cancel := context.WithTimeout(logx.With(ctx, log), 10*time.Second)
 	defer cancel()
 
@@ -127,6 +129,23 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 		return nil, nil, fmt.Errorf("ensure indexes: %w", err)
 	}
 
+	hub := realtime.NewHub(log,
+		live.NewFactory(live.EngineDeps{
+			DB: db, Auctions: auctionMod.Service, Teams: teamSvc, Players: playerSvc, Log: log,
+			MediaConfigured: cfg.LiveKit.URL != "" && cfg.LiveKit.APIKey != "" && cfg.LiveKit.APISecret != "",
+		}),
+		live.NewAuthorizer(issuer, auctionMod.Members, userSvc),
+		realtime.Options{IdleAfter: cfg.LiveRoomIdle, Origins: cfg.CORSOrigins, Dev: cfg.IsDev()},
+	)
+	mongoCleanup := cleanup
+	cleanup = func(ctx context.Context) {
+		// Rooms announce server.restarting and close their sockets before Mongo goes away.
+		if err := hub.Shutdown(ctx); err != nil {
+			log.Error("live hub shutdown", zap.Error(err))
+		}
+		mongoCleanup(ctx)
+	}
+
 	router := httpx.NewRouter(httpx.Deps{
 		Log: log,
 		Cfg: cfg,
@@ -147,5 +166,8 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 			return client.Ping(pctx, nil)
 		},
 	})
-	return router, cleanup, nil
+	mux := http.NewServeMux()
+	mux.Handle("GET /ws", hub)
+	mux.Handle("/", router)
+	return mux, cleanup, nil
 }

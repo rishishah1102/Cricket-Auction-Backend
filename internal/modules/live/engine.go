@@ -1,0 +1,336 @@
+package live
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.uber.org/zap"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/player"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/realtime"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
+	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
+)
+
+// snapshotBids is how many of the newest bids a snapshot carries.
+const snapshotBids = 20
+
+// Consumer-declared dependencies of the engine.
+
+// AuctionReader reads the auction a room runs.
+type AuctionReader interface {
+	Get(ctx context.Context, auctionID bson.ObjectID) (auction.Auction, error)
+}
+
+// TeamLister lists an auction's teams.
+type TeamLister interface {
+	List(ctx context.Context, auctionID bson.ObjectID) ([]team.Team, error)
+}
+
+// PlayerReader reads one player.
+type PlayerReader interface {
+	Get(ctx context.Context, auctionID, playerID bson.ObjectID) (player.Player, error)
+}
+
+// EngineDeps are the collaborators of every room engine. All are required
+// except MediaConfigured.
+type EngineDeps struct {
+	DB       *mongo.Database
+	Auctions AuctionReader
+	Teams    TeamLister
+	Players  PlayerReader
+	Log      *zap.Logger
+	// MediaConfigured reports whether a LiveKit project is configured.
+	MediaConfigured bool
+}
+
+// NewFactory returns the realtime.Factory that builds one Engine per room.
+func NewFactory(d EngineDeps) realtime.Factory {
+	if d.DB == nil || d.Auctions == nil || d.Teams == nil || d.Players == nil || d.Log == nil {
+		panic("live: EngineDeps is missing a required dependency")
+	}
+	r := newRepo(d.DB)
+	return func(auctionID bson.ObjectID) realtime.Handler {
+		return &Engine{d: d, repo: r, auctionID: auctionID, log: d.Log.With(zap.String("auctionId", auctionID.Hex()))}
+	}
+}
+
+// Engine is the auction logic of one room. It is only ever called from its
+// room goroutine, so it holds plain state and no locks.
+type Engine struct {
+	d         EngineDeps
+	repo      *repo
+	auctionID bson.ObjectID
+	log       *zap.Logger
+
+	auction    auction.Auction
+	teams      []team.Team
+	media      MediaState
+	lot        *Lot           // the open lot, if any
+	player     *player.Player // the open lot's player
+	bids       []Bid          // the open lot's live bids, oldest first
+	lastClosed *LastClosed
+}
+
+var _ realtime.Handler = (*Engine)(nil)
+
+// dbCtx detaches DB calls from the room's cancellation, so a write in
+// progress completes during shutdown; every repo call adds its own timeout.
+func dbCtx(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
+
+// Load rebuilds the room state from Mongo.
+func (e *Engine) Load(ctx context.Context) error {
+	ctx = dbCtx(ctx)
+	a, err := e.d.Auctions.Get(ctx, e.auctionID)
+	if err != nil {
+		return err
+	}
+	teams, err := e.d.Teams.List(ctx, e.auctionID)
+	if err != nil {
+		return err
+	}
+	media, err := e.repo.mediaState(ctx, e.auctionID)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	e.auction, e.teams, e.media = a, teams, media
+	e.lot, e.player, e.bids, e.lastClosed = nil, nil, nil, nil
+
+	if ls := a.LiveState; ls != nil && ls.LotID != nil {
+		l, ok, err := e.repo.getLot(ctx, *ls.LotID)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if ok && l.Status == LotOpen {
+			p, err := e.d.Players.Get(ctx, e.auctionID, l.PlayerID)
+			if err != nil {
+				return err
+			}
+			bids, err := e.repo.lotBids(ctx, l.ID)
+			if err != nil {
+				return apperr.Internal(err)
+			}
+			l.Top = nil // bids are the source of truth; lots.top is a cache
+			if n := len(bids); n > 0 {
+				b := bids[n-1]
+				l.Top = &Top{TeamID: b.TeamID, BidID: b.ID, Amount: b.Amount}
+			}
+			e.lot, e.player, e.bids = &l, &p, bids
+			return nil
+		}
+	}
+
+	last, ok, err := e.repo.lastLot(ctx, e.auctionID)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if ok && (last.Status == LotSold || last.Status == LotUnsold) {
+		lc := &LastClosed{LotID: last.ID, LotNo: last.LotNo, PlayerID: last.PlayerID, Status: last.Status}
+		if p, err := e.d.Players.Get(ctx, e.auctionID, last.PlayerID); err == nil {
+			lc.PlayerName = p.Name
+		} else if apperr.As(err).Code != apperr.NotFoundCode {
+			return err
+		}
+		if last.Status == LotSold && last.Top != nil {
+			lc.TeamID, lc.Price = &last.Top.TeamID, last.Top.Amount
+		}
+		e.lastClosed = lc
+	}
+	return nil
+}
+
+// Snapshot DTOs.
+
+// Snapshot is the room state as one member sees it. The room adds presence.
+type Snapshot struct {
+	Auction    SnapAuction `json:"auction"`
+	Lot        *SnapLot    `json:"lot"`
+	LastClosed *LastClosed `json:"lastClosed"`
+	Teams      []SnapTeam  `json:"teams"`
+	Me         SnapMe      `json:"me"`
+	Media      SnapMedia   `json:"media"`
+}
+
+// SnapAuction is the auction part of a snapshot.
+type SnapAuction struct {
+	ID       bson.ObjectID  `json:"id"`
+	Name     string         `json:"name"`
+	Status   string         `json:"status"`
+	Round    string         `json:"round"`
+	PausedAt *time.Time     `json:"pausedAt"`
+	Counts   auction.Counts `json:"counts"`
+	Rules    auction.Rules  `json:"rules"`
+}
+
+// PlayerCard is the player on the block.
+type PlayerCard struct {
+	ID           bson.ObjectID `json:"id"`
+	Number       int           `json:"number"`
+	Name         string        `json:"name"`
+	Country      string        `json:"country"`
+	Overseas     bool          `json:"overseas"`
+	Role         cricket.Role  `json:"role"`
+	BattingStyle string        `json:"battingStyle"`
+	BowlingStyle string        `json:"bowlingStyle"`
+	BasePrice    money.Cr      `json:"basePrice"`
+	Set          string        `json:"set"`
+	RealTeam     string        `json:"realTeam"`
+	Stats        player.Stats  `json:"stats"`
+	PhotoURL     string        `json:"photoUrl"`
+}
+
+// SnapBid is one bid in a snapshot or bid event.
+type SnapBid struct {
+	ID     bson.ObjectID `json:"id"`
+	TeamID bson.ObjectID `json:"teamId"`
+	Amount money.Cr      `json:"amount"`
+	Source string        `json:"source"`
+	At     time.Time     `json:"at"`
+}
+
+// SnapLot is the open lot.
+type SnapLot struct {
+	ID       bson.ObjectID `json:"id"`
+	LotNo    int           `json:"lotNo"`
+	Round    string        `json:"round"`
+	Status   string        `json:"status"`
+	OpenedAt time.Time     `json:"openedAt"`
+	Player   PlayerCard    `json:"player"`
+	Top      *Top          `json:"top"`
+	NextMin  money.Cr      `json:"nextMin"`
+	Bids     []SnapBid     `json:"bids"`
+}
+
+// LastClosed is the most recently closed lot.
+type LastClosed struct {
+	LotID      bson.ObjectID  `json:"lotId"`
+	LotNo      int            `json:"lotNo"`
+	PlayerID   bson.ObjectID  `json:"playerId"`
+	PlayerName string         `json:"playerName"`
+	Status     string         `json:"status"`
+	TeamID     *bson.ObjectID `json:"teamId"`
+	Price      money.Cr       `json:"price"`
+}
+
+// SnapTeam is a team with its bidding headroom.
+type SnapTeam struct {
+	ID        bson.ObjectID `json:"id"`
+	Name      string        `json:"name"`
+	ShortCode string        `json:"shortCode"`
+	Color     string        `json:"color"`
+	LogoURL   string        `json:"logoUrl"`
+	Purse     team.Purse    `json:"purse"`
+	Squad     team.Squad    `json:"squad"`
+	MaxBid    money.Cr      `json:"maxBid"`
+}
+
+// SnapMe is the viewer's own capabilities.
+type SnapMe struct {
+	UserID   bson.ObjectID  `json:"userId"`
+	Role     string         `json:"role"`
+	TeamID   *bson.ObjectID `json:"teamId"`
+	CanBid   bool           `json:"canBid"`
+	CanAdmin bool           `json:"canAdmin"`
+}
+
+// SnapMedia is the call state.
+type SnapMedia struct {
+	Project    string `json:"project"`
+	MicsLocked bool   `json:"micsLocked"`
+	Configured bool   `json:"configured"`
+}
+
+func card(p *player.Player) PlayerCard {
+	return PlayerCard{ID: p.ID, Number: p.Number, Name: p.Name, Country: p.Country, Overseas: p.Overseas,
+		Role: p.Role, BattingStyle: p.BattingStyle, BowlingStyle: p.BowlingStyle, BasePrice: p.BasePrice,
+		Set: p.Set, RealTeam: p.RealTeam, Stats: p.Stats, PhotoURL: p.PhotoURL}
+}
+
+func snapBid(b *Bid) SnapBid {
+	return SnapBid{ID: b.ID, TeamID: b.TeamID, Amount: b.Amount, Source: b.Source, At: b.CreatedAt}
+}
+
+func (e *Engine) round() string {
+	if ls := e.auction.LiveState; ls != nil && ls.Round != "" {
+		return ls.Round
+	}
+	return RoundMain
+}
+
+func (e *Engine) snapTeams() []SnapTeam {
+	out := make([]SnapTeam, len(e.teams))
+	for i := range e.teams {
+		t := &e.teams[i]
+		out[i] = SnapTeam{ID: t.ID, Name: t.Name, ShortCode: t.ShortCode, Color: t.Color, LogoURL: t.LogoURL,
+			Purse: t.Purse, Squad: t.Squad, MaxBid: MaxBid(e.auction.Rules, *t)}
+	}
+	return out
+}
+
+func (e *Engine) snapLot() *SnapLot {
+	if e.lot == nil || e.player == nil {
+		return nil
+	}
+	n := min(len(e.bids), snapshotBids)
+	bids := make([]SnapBid, 0, n)
+	for i := len(e.bids) - 1; i >= 0 && len(bids) < n; i-- {
+		bids = append(bids, snapBid(&e.bids[i]))
+	}
+	return &SnapLot{
+		ID: e.lot.ID, LotNo: e.lot.LotNo, Round: e.lot.Round, Status: e.lot.Status, OpenedAt: e.lot.OpenedAt,
+		Player: card(e.player), Top: e.lot.Top,
+		NextMin: MinNext(e.auction.Rules.Increments, e.lot.Top, e.player.BasePrice),
+		Bids:    bids,
+	}
+}
+
+// canBid reports whether the peer may place bids under the bid mode.
+func (e *Engine) canBid(p realtime.Peer) bool {
+	mode := e.auction.Rules.BidMode
+	switch p.Role {
+	case realtime.RoleOwner:
+		return p.TeamID != nil && (mode == auction.BidOwners || mode == auction.BidBoth)
+	case realtime.RoleAdmin:
+		return mode == auction.BidAuctioneer || mode == auction.BidBoth
+	}
+	return false
+}
+
+// Snapshot builds the state p sees.
+func (e *Engine) Snapshot(p realtime.Peer) any {
+	var pausedAt *time.Time
+	if ls := e.auction.LiveState; ls != nil {
+		pausedAt = ls.PausedAt
+	}
+	return &Snapshot{
+		Auction: SnapAuction{ID: e.auction.ID, Name: e.auction.Name, Status: e.auction.Status, Round: e.round(),
+			PausedAt: pausedAt, Counts: e.auction.Counts, Rules: e.auction.Rules},
+		Lot:        e.snapLot(),
+		LastClosed: e.lastClosed,
+		Teams:      e.snapTeams(),
+		Me: SnapMe{UserID: p.UserID, Role: p.Role, TeamID: p.TeamID, CanBid: e.canBid(p),
+			CanAdmin: p.Role == realtime.RoleAdmin},
+		Media: SnapMedia{Project: e.media.Project, MicsLocked: e.media.MicsLocked, Configured: e.d.MediaConfigured},
+	}
+}
+
+// Handle runs a bid, admin or call message. Live operations arrive in later
+// tasks; until then every op answers NOT_LIVE.
+func (e *Engine) Handle(_ context.Context, _ realtime.Peer, _ *realtime.Inbound) ([]realtime.Event, bool, error) {
+	return nil, false, apperr.New(http.StatusConflict, apperr.NotLive, "The auction is not live.")
+}
+
+// Notice reacts to a change made outside the room.
+func (e *Engine) Notice(context.Context, realtime.Notice) []realtime.Event { return nil }
+
+// Tick runs on the room's housekeeping ticker.
+func (e *Engine) Tick(context.Context, time.Time, int) {}
+
+// Close runs once when the room exits.
+func (e *Engine) Close(context.Context) {}
