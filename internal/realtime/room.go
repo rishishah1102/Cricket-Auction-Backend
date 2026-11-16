@@ -300,6 +300,9 @@ func (r *room) handle(m cmd) {
 				r.log.Error("live op failed", zap.String("t", in.T), zap.String("op", in.Op), zap.Error(err))
 			}
 			r.unicast(c, ackFail(in.Ref, ae.Code, ae.Message, ae.Fields))
+			for _, e := range ev { // e.g. a resync after a failed write
+				r.broadcast(e.T, e.Data)
+			}
 			return
 		}
 		if in.T == TCall && in.On != nil && c.inCall != *in.On {

@@ -54,6 +54,9 @@ type Lot struct {
 	OpenedAt  time.Time     `bson:"openedAt" json:"openedAt"`
 	ClosedAt  *time.Time    `bson:"closedAt,omitempty" json:"closedAt"`
 	Top       *Top          `bson:"top,omitempty" json:"top"`
+	// FromUnsold marks a lot opened for a player that was unsold, so a skip
+	// puts the player back there.
+	FromUnsold bool `bson:"fromUnsold,omitempty" json:"-"`
 }
 
 // Bid is one accepted bid. Bids are append-only; an undo flips Undone.

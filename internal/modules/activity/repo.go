@@ -46,14 +46,7 @@ func Indexes() []mongox.IndexSpec {
 	}}
 }
 
-// Record stores an entry. It is best-effort: failures are logged and
-// swallowed. data["actorName"], when a string, is lifted into Entry.ActorName.
-func (r *Repo) Record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
-	// Detach from request cancellation so the entry survives a finished
-	// response; the timeout still bounds the write.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordLimit)
-	defer cancel()
-
+func newEntry(auctionID, actorID bson.ObjectID, typ string, data bson.M) Entry {
 	e := Entry{
 		AuctionID: auctionID,
 		ActorID:   actorID,
@@ -75,8 +68,45 @@ func (r *Repo) Record(ctx context.Context, auctionID, actorID bson.ObjectID, typ
 			e.Data = rest
 		}
 	}
+	return e
+}
+
+// Record stores an entry. It is best-effort: failures are logged and
+// swallowed. data["actorName"], when a string, is lifted into Entry.ActorName.
+func (r *Repo) Record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
+	// Detach from request cancellation so the entry survives a finished
+	// response; the timeout still bounds the write.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordLimit)
+	defer cancel()
+
+	e := newEntry(auctionID, actorID, typ, data)
 	if _, err := r.coll.InsertOne(ctx, e); err != nil {
 		logx.From(ctx).Warn("activity record failed", zap.String("type", typ), zap.Error(err))
+	}
+}
+
+// Item is one entry of a RecordMany batch.
+type Item struct {
+	ActorID bson.ObjectID
+	Type    string
+	Data    bson.M
+}
+
+// RecordMany stores several entries of one auction with a single insert under
+// one recordLimit budget. Best-effort like Record.
+func (r *Repo) RecordMany(ctx context.Context, auctionID bson.ObjectID, items []Item) {
+	if len(items) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordLimit)
+	defer cancel()
+
+	docs := make([]Entry, len(items))
+	for i, it := range items {
+		docs[i] = newEntry(auctionID, it.ActorID, it.Type, it.Data)
+	}
+	if _, err := r.coll.InsertMany(ctx, docs); err != nil {
+		logx.From(ctx).Warn("activity record failed", zap.Int("entries", len(docs)), zap.Error(err))
 	}
 }
 

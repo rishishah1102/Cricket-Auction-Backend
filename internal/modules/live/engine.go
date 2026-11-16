@@ -2,7 +2,6 @@ package live
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -11,6 +10,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/player"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
@@ -24,9 +24,12 @@ const snapshotBids = 20
 
 // Consumer-declared dependencies of the engine.
 
-// AuctionReader reads the auction a room runs.
-type AuctionReader interface {
+// AuctionOps reads and changes the auction a room runs.
+type AuctionOps interface {
 	Get(ctx context.Context, auctionID bson.ObjectID) (auction.Auction, error)
+	SetStatus(ctx context.Context, auctionID bson.ObjectID, from []string, to string) (auction.Auction, error)
+	SetLiveState(ctx context.Context, auctionID bson.ObjectID, ls auction.LiveState) error
+	IncCounts(ctx context.Context, auctionID bson.ObjectID, deltas map[string]int) error
 }
 
 // TeamLister lists an auction's teams.
@@ -34,18 +37,22 @@ type TeamLister interface {
 	List(ctx context.Context, auctionID bson.ObjectID) ([]team.Team, error)
 }
 
-// PlayerReader reads one player.
-type PlayerReader interface {
+// PlayerOps reads players and moves them through the lot lifecycle.
+type PlayerOps interface {
 	Get(ctx context.Context, auctionID, playerID bson.ObjectID) (player.Player, error)
+	Queue(ctx context.Context, auctionID bson.ObjectID, status string) ([]player.QueueItem, error)
+	Transition(ctx context.Context, auctionID, playerID bson.ObjectID, from []string, to string, sale *player.Sale) (player.Player, error)
+	RequeueUnsold(ctx context.Context, auctionID bson.ObjectID) (int64, error)
 }
 
 // EngineDeps are the collaborators of every room engine. All are required
 // except MediaConfigured.
 type EngineDeps struct {
 	DB       *mongo.Database
-	Auctions AuctionReader
+	Auctions AuctionOps
 	Teams    TeamLister
-	Players  PlayerReader
+	Players  PlayerOps
+	Activity *activity.Repo
 	Log      *zap.Logger
 	// MediaConfigured reports whether a LiveKit project is configured.
 	MediaConfigured bool
@@ -53,7 +60,7 @@ type EngineDeps struct {
 
 // NewFactory returns the realtime.Factory that builds one Engine per room.
 func NewFactory(d EngineDeps) realtime.Factory {
-	if d.DB == nil || d.Auctions == nil || d.Teams == nil || d.Players == nil || d.Log == nil {
+	if d.DB == nil || d.Auctions == nil || d.Teams == nil || d.Players == nil || d.Activity == nil || d.Log == nil {
 		panic("live: EngineDeps is missing a required dependency")
 	}
 	r := newRepo(d.DB)
@@ -77,6 +84,10 @@ type Engine struct {
 	player     *player.Player // the open lot's player
 	bids       []Bid          // the open lot's live bids, oldest first
 	lastClosed *LastClosed
+
+	lastSet   string // set of the last lot's player; NextPlayer's currentSet
+	lastSetOK bool   // lastSet is known
+	acts      []activity.Item
 }
 
 var _ realtime.Handler = (*Engine)(nil)
@@ -174,6 +185,7 @@ func (e *Engine) Load(ctx context.Context) error {
 	}
 
 	e.auction, e.teams, e.media = a, teams, media
+	e.lastSet, e.lastSetOK = "", false
 	e.lot, e.player, e.bids, e.lastClosed = nil, nil, nil, lastClosed
 	if open {
 		lot.Top = nil // bids are the source of truth; lots.top is a cache
@@ -361,17 +373,11 @@ func (e *Engine) Snapshot(p realtime.Peer) any {
 	}
 }
 
-// Handle runs a bid, admin or call message. Live operations arrive in later
-// tasks; until then every op answers NOT_LIVE.
-func (e *Engine) Handle(_ context.Context, _ realtime.Peer, _ *realtime.Inbound) ([]realtime.Event, bool, error) {
-	return nil, false, apperr.New(http.StatusConflict, apperr.NotLive, "The auction is not live.")
-}
-
 // Notice reacts to a change made outside the room.
 func (e *Engine) Notice(context.Context, realtime.Notice) []realtime.Event { return nil }
 
 // Tick runs on the room's housekeeping ticker.
-func (e *Engine) Tick(context.Context, time.Time, int) {}
+func (e *Engine) Tick(ctx context.Context, _ time.Time, _ int) { e.flushActivity(ctx) }
 
 // Close runs once when the room exits.
-func (e *Engine) Close(context.Context) {}
+func (e *Engine) Close(ctx context.Context) { e.flushActivity(ctx) }
