@@ -87,7 +87,7 @@ type Engine struct {
 
 	lastSet   string // set of the last lot's player; NextPlayer's currentSet
 	lastSetOK bool   // lastSet is known
-	acts      []pendingActivity
+	acts      []activity.Item
 }
 
 var _ realtime.Handler = (*Engine)(nil)

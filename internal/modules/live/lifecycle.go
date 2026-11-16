@@ -25,6 +25,8 @@ const (
 	EvLotOpened    = "lot.opened"
 	EvLotSkipped   = "lot.skipped"
 	EvRoundUnsold  = "round.unsold"
+	// EvResync tells clients to ask for a fresh snapshot (send t:"resync").
+	EvResync = "resync"
 )
 
 // Admin ops.
@@ -43,11 +45,8 @@ const (
 // hold the room goroutine for long.
 const opBudget = 5 * time.Second
 
-type pendingActivity struct {
-	typ   string
-	actor bson.ObjectID
-	data  bson.M
-}
+// maxPendingActivity caps the activity buffer; the oldest entries go first.
+const maxPendingActivity = 64
 
 // queueActivity remembers an entry; flushActivity writes it after the room
 // has broadcast the event (on the next tick, or when the room closes).
@@ -56,19 +55,21 @@ func (e *Engine) queueActivity(p realtime.Peer, typ string, data bson.M) {
 		data = bson.M{}
 	}
 	data["actorName"] = p.Name
-	e.acts = append(e.acts, pendingActivity{typ: typ, actor: p.UserID, data: data})
+	if len(e.acts) >= maxPendingActivity {
+		e.log.Warn("activity buffer full; dropping oldest entry", zap.String("type", e.acts[0].Type))
+		e.acts = e.acts[1:]
+	}
+	e.acts = append(e.acts, activity.Item{ActorID: p.UserID, Type: typ, Data: data})
 }
 
+// flushActivity writes the buffered entries with one insert.
 func (e *Engine) flushActivity(ctx context.Context) {
 	if len(e.acts) == 0 {
 		return
 	}
 	acts := e.acts
 	e.acts = nil
-	ctx = dbCtx(ctx)
-	for _, a := range acts {
-		e.d.Activity.Record(ctx, e.auctionID, a.actor, a.typ, a.data)
-	}
+	e.d.Activity.RecordMany(dbCtx(ctx), e.auctionID, acts)
 }
 
 type liveData struct {
@@ -99,6 +100,7 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 	ctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
 	defer cancel()
 
+	pre := e.stateOf()
 	var (
 		ev  []realtime.Event
 		dup bool
@@ -125,13 +127,7 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 		return nil, false, apperr.Validation(map[string]string{"op": "unknown op"})
 	}
 	if err != nil && apperr.As(err).Code == apperr.InternalCode {
-		// A failed or timed-out write may still have committed; resync from
-		// the database so memory never disagrees with it.
-		rctx, rcancel := context.WithTimeout(dbCtx(ctx), opBudget)
-		if lerr := e.Load(rctx); lerr != nil {
-			e.log.Warn("reload after failed op", zap.Error(lerr))
-		}
-		rcancel()
+		ev, dup, err = e.recover(ctx, in, pre, err)
 	}
 	return ev, dup, err
 }
@@ -177,6 +173,8 @@ func (e *Engine) goLive(ctx context.Context, p realtime.Peer) ([]realtime.Event,
 	e.auction = a
 	if teams, err := e.d.Teams.List(ctx, e.auctionID); err == nil {
 		e.teams = teams
+	} else {
+		e.log.Warn("team reload on go live failed; using cached teams", zap.Error(err))
 	}
 	e.queueActivity(p, activity.TypeAuctionLive, nil)
 	return []realtime.Event{{T: EvAuctionLive, Data: liveData{WentLiveAt: a.WentLiveAt}}}, false, nil
@@ -248,4 +246,92 @@ func (e *Engine) complete(ctx context.Context, p realtime.Peer, auto bool) ([]re
 	}
 	e.queueActivity(p, activity.TypeAuctionEnded, data)
 	return []realtime.Event{{T: EvAuctionEnded, Data: endedData{Auto: auto}}}, nil
+}
+
+// opState is the part of the room state an admin op can change.
+type opState struct {
+	lotID  bson.ObjectID // zero when no lot is open
+	lotNo  int
+	status string
+	round  string
+}
+
+func (e *Engine) stateOf() opState {
+	st := opState{status: e.auction.Status, round: e.round()}
+	if ls := e.auction.LiveState; ls != nil {
+		st.lotNo = ls.LotNo
+	}
+	if e.lot != nil {
+		st.lotID = e.lot.ID
+	}
+	return st
+}
+
+// recover handles an op that failed with an INTERNAL error. The write may
+// still have committed, so it reloads from Mongo. When the intended effect
+// landed the op succeeds with its normal event; otherwise, if the reloaded
+// state differs from the state before the op, every client is told to fetch a
+// fresh snapshot ("resync") next to the error ack.
+func (e *Engine) recover(ctx context.Context, in *realtime.Inbound, pre opState, opErr error) ([]realtime.Event, bool, error) {
+	rctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
+	defer cancel()
+	if err := e.Load(rctx); err != nil {
+		e.log.Warn("reload after failed op", zap.Error(err))
+		return nil, false, opErr
+	}
+	post := e.stateOf()
+	if ev, ok := e.landed(rctx, in, pre, post); ok {
+		return ev, false, nil
+	}
+	if post != pre {
+		return []realtime.Event{{T: EvResync, Data: struct{}{}}}, false, opErr
+	}
+	return nil, false, opErr
+}
+
+// landed reports whether the reloaded state shows the op's intended effect
+// and returns the event the op would have produced.
+func (e *Engine) landed(ctx context.Context, in *realtime.Inbound, pre, post opState) ([]realtime.Event, bool) {
+	switch in.Op {
+	case OpGoLive:
+		if post.status == auction.StatusLive && pre.status != post.status {
+			return []realtime.Event{{T: EvAuctionLive, Data: liveData{WentLiveAt: e.auction.WentLiveAt}}}, true
+		}
+	case OpPause:
+		if post.status == auction.StatusPaused && pre.status == auction.StatusLive {
+			var at *time.Time
+			if ls := e.auction.LiveState; ls != nil {
+				at = ls.PausedAt
+			}
+			return []realtime.Event{{T: EvLotPaused, Data: pausedData{PausedAt: at}}}, true
+		}
+	case OpResume:
+		if post.status == auction.StatusLive && pre.status == auction.StatusPaused {
+			return []realtime.Event{{T: EvLotResumed, Data: struct{}{}}}, true
+		}
+	case OpEnd:
+		if post.status == auction.StatusCompleted && pre.status != post.status {
+			return []realtime.Event{{T: EvAuctionEnded, Data: endedData{}}}, true
+		}
+	case OpNext, OpRandom:
+		if e.lot != nil && pre.lotID.IsZero() && post.lotNo > pre.lotNo {
+			if in.Op == OpNext && in.PlayerID != "" && e.lot.PlayerID.Hex() != in.PlayerID {
+				return nil, false
+			}
+			return []realtime.Event{{T: EvLotOpened, Data: openedData{Lot: e.snapLot(), Teams: e.snapTeams()}}}, true
+		}
+	case OpSkip:
+		if !pre.lotID.IsZero() && e.lot == nil {
+			l, ok, err := e.repo.getLot(ctx, pre.lotID)
+			if err == nil && ok && l.Status == LotCancelled {
+				return []realtime.Event{{T: EvLotSkipped, Data: skippedData{LotID: l.ID, PlayerID: l.PlayerID}}}, true
+			}
+		}
+	case OpUnsoldRound:
+		if pre.round != RoundUnsold && post.round == RoundUnsold {
+			// The count is not recoverable here; clients refetch.
+			return []realtime.Event{{T: EvResync, Data: struct{}{}}}, true
+		}
+	}
+	return nil, false
 }

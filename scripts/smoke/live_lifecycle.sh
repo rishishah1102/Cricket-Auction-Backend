@@ -182,6 +182,63 @@ expect A lot.skipped
 EOF
 )
 
+echo "== random, and an explicit pick of an unsold player (skip restores it, before and after a restart)"
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+send A {"t":"admin","op":"random","ref":"rd1"}
+expect A ack ref=rd1 ok=true
+expect A lot.opened data.lot.status=open
+send A {"t":"admin","op":"skip","ref":"rd2"}
+expect A ack ref=rd2 ok=true
+expect A lot.skipped
+EOF
+)
+dbtool set players "$P8" '{"status":"unsold"}' >/dev/null
+dbtool set auctions "$AID" '{"counts.unsold":1}' >/dev/null
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+send A {"t":"admin","op":"next","playerId":"${P8}","ref":"x1"}
+expect A ack ref=x1 ok=true
+expect A lot.opened data.lot.player.id=${P8}
+EOF
+)
+req GET "/auctions/$AID" "" "$TA"; expect 200 .data.counts.unsold 0
+req GET "/auctions/$AID/players?status=onBlock" "" "$TA"; expect 200 '.data[0].id' "$P8"
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+send A {"t":"admin","op":"skip","ref":"x2"}
+expect A ack ref=x2 ok=true
+expect A lot.skipped data.playerId=${P8}
+EOF
+)
+req GET "/auctions/$AID/players?status=unsold" "" "$TA"; expect 200 '[.data[].id] == ["'"$P8"'"]' true
+req GET "/auctions/$AID" "" "$TA"; expect 200 .data.counts.unsold 1
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+send A {"t":"admin","op":"next","playerId":"${P8}","ref":"x3"}
+expect A ack ref=x3 ok=true
+expect A lot.opened data.lot.player.id=${P8}
+EOF
+)
+restart_server
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+send A {"t":"admin","op":"skip","ref":"x4"}
+expect A ack ref=x4 ok=true
+expect A lot.skipped data.playerId=${P8}
+EOF
+)
+req GET "/auctions/$AID/players?status=unsold" "" "$TA"; expect 200 '[.data[].id] == ["'"$P8"'"]' true
+req GET "/auctions/$AID" "" "$TA"; expect 200 .data.counts.unsold 1
+dbtool set players "$P7" '{"status":"sold"}' >/dev/null
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+send A {"t":"admin","op":"next","playerId":"${P7}","ref":"x5"}
+expect A ack ref=x5 ok=false error.code=CONFLICT
+EOF
+)
+dbtool set players "$P7" '{"status":"upcoming"}' >/dev/null
+
 echo "== unsold round"
 for p in P1 P2 P3 P4 P5 P6 P7 P8; do dbtool set players "${!p}" '{"status":"unsold"}' >/dev/null; done
 dbtool set auctions "$AID" '{"counts.unsold":8}' >/dev/null

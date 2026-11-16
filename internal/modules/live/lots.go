@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.uber.org/zap"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
@@ -43,14 +44,19 @@ func (e *Engine) currentSet(ctx context.Context) string {
 	if e.lastSetOK {
 		return e.lastSet
 	}
-	if e.auction.LiveState != nil && e.auction.LiveState.LotNo > 0 {
-		if l, ok, err := e.repo.lastLot(ctx, e.auctionID); err == nil && ok {
-			if p, err := e.d.Players.Get(ctx, e.auctionID, l.PlayerID); err == nil {
-				e.lastSet = p.Set
-			}
-		}
+	if e.auction.LiveState == nil || e.auction.LiveState.LotNo == 0 {
+		e.lastSetOK = true // genuinely no lot yet
+		return ""
 	}
-	e.lastSetOK = true
+	l, ok, err := e.repo.lastLot(ctx, e.auctionID)
+	if err != nil || !ok {
+		return "" // unknown; ask again next time
+	}
+	p, err := e.d.Players.Get(ctx, e.auctionID, l.PlayerID)
+	if err != nil {
+		return ""
+	}
+	e.lastSet, e.lastSetOK = p.Set, true
 	return e.lastSet
 }
 
@@ -144,7 +150,7 @@ func (e *Engine) openLot(ctx context.Context, p realtime.Peer, playerHex string,
 	if teams, err := e.d.Teams.List(ctx, e.auctionID); err == nil {
 		e.teams = teams
 	} else {
-		e.log.Warn("team reload on lot open failed; using cached teams")
+		e.log.Warn("team reload on lot open failed; using cached teams", zap.Error(err))
 	}
 	e.auction.LiveState = &next
 	if fromUnsold {
