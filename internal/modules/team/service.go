@@ -44,8 +44,6 @@ type Deps struct {
 	DB       *mongo.Database
 	Users    *user.Service
 	Activity *activity.Repo
-	Auctions AuctionReader
-	Members  MemberStore
 	Squads   SquadReader // nil: squads are reported empty
 }
 
@@ -63,7 +61,7 @@ type Service struct {
 // NewService builds the team service.
 func NewService(d Deps) *Service {
 	s := &Service{client: d.Client, repo: newRepo(d.DB), users: d.Users, act: d.Activity,
-		auctions: d.Auctions, members: d.Members, squads: d.Squads}
+		squads: d.Squads}
 	if s.squads == nil {
 		s.squads = noopSquads{}
 	}
@@ -332,7 +330,19 @@ func (s *Service) Delete(ctx context.Context, actorID, auctionID, teamID bson.Ob
 
 // SyncPurse sets every team's total purse (auction.TeamPurseSyncer).
 func (s *Service) SyncPurse(ctx context.Context, auctionID bson.ObjectID, purse money.Cr) error {
-	return s.repo.setTotal(ctx, auctionID, int64(purse))
+	if err := s.repo.setTotal(ctx, auctionID, int64(purse)); err != nil {
+		return apperr.Internal(err)
+	}
+	n, err := s.repo.countOverspent(ctx, auctionID)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	if n > 0 {
+		msg := "Purse can't be lower than what a team has already spent."
+		return apperr.New(http.StatusUnprocessableEntity, "PURSE_BELOW_SPENT", msg).
+			WithFields(map[string]string{"rules.purse": msg})
+	}
+	return nil
 }
 
 // DeleteByAuction removes all teams of an auction (auction.Cascader).
@@ -358,7 +368,10 @@ func (s *Service) Names(ctx context.Context, auctionID bson.ObjectID, ids []bson
 // caller's transaction context.
 func (s *Service) ApplySquadChange(ctx context.Context, auctionID, teamID bson.ObjectID, spentDelta money.Cr, role cricket.Role, overseas bool, sign int) error {
 	if sign != 1 && sign != -1 {
-		return apperr.Internal(errors.New("sign must be 1 or -1"))
+		return apperr.Internal(errors.New("squad change sign must be 1 or -1"))
+	}
+	if (sign > 0 && spentDelta < 0) || (sign < 0 && spentDelta > 0) {
+		return apperr.Internal(errors.New("squad change sign and spentDelta disagree"))
 	}
 	a, err := s.auctions.Get(ctx, auctionID)
 	if err != nil {
@@ -405,8 +418,10 @@ func (s *Service) ApplySquadChange(ctx context.Context, auctionID, teamID bson.O
 			return apperr.New(http.StatusUnprocessableEntity, apperr.PurseExceeded, "Not enough purse left for this team.")
 		case t.Squad.Count >= a.Rules.SquadMax:
 			return apperr.New(http.StatusUnprocessableEntity, apperr.SquadFull, "This team's squad is full.")
-		default:
+		case overseas && t.Squad.Overseas >= a.Rules.OverseasMax:
 			return apperr.New(http.StatusUnprocessableEntity, apperr.OverseasLimit, "This team has reached its overseas player limit.")
+		default:
+			return apperr.Conflict("Team changed, try again.")
 		}
 	}
 	return apperr.Conflict("This team's squad counters do not allow releasing that player.")

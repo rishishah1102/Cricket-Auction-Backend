@@ -127,7 +127,20 @@ func (r *repo) exists(ctx context.Context, auctionID, id bson.ObjectID) (bool, e
 	return n > 0, err
 }
 
+// countOverspent counts teams whose spend exceeds their total purse.
+func (r *repo) countOverspent(ctx context.Context, auctionID bson.ObjectID) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	return r.c.CountDocuments(ctx, bson.D{
+		{Key: "auctionId", Value: auctionID},
+		{Key: "$expr", Value: bson.D{{Key: "$gt", Value: bson.A{"$purse.spent", "$purse.total"}}}},
+	})
+}
+
 func (r *repo) names(ctx context.Context, auctionID bson.ObjectID, ids []bson.ObjectID) (map[bson.ObjectID]string, error) {
+	if len(ids) == 0 {
+		return map[bson.ObjectID]string{}, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	cur, err := r.c.Find(ctx,

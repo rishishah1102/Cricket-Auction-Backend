@@ -89,6 +89,20 @@ expect 200 .data.rules.purse 100.00
 req GET "/auctions/$AID/teams" "" "$TA"
 expect 200 '[.data[].purse.total] | join(",")' "100.00,100.00"
 
+echo "== purse cut below spend is blocked"
+dbtool set teams "$TID" '{"purse.spent":10000}'
+req GET "/auctions/$AID" "" "$TA"
+VER="$(jq -r .data.version <<<"$LAST_BODY")"
+req PATCH "/auctions/$AID" "{\"version\":$VER,\"rules\":{\"purse\":50}}" "$TA"
+expect 422 .error.code PURSE_BELOW_SPENT
+expect 422 '.error.fields["rules.purse"]' "Purse can't be lower than what a team has already spent."
+req GET "/auctions/$AID" "" "$TA"
+expect 200 .data.rules.purse 100.00
+expect 200 .data.version "$VER"
+req GET "/auctions/$AID/teams/$TID" "" "$TA"
+expect 200 .data.purse.total 100.00
+dbtool set teams "$TID" '{"purse.spent":0}'
+
 echo "== delete blocked while squad non-empty"
 dbtool set teams "$TID" '{"squad.count":1}'
 req DELETE "/auctions/$AID/teams/$TID" "" "$TA"
