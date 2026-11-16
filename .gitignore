@@ -19,3 +19,6 @@ coverage.*
 # Legacy folders from the old branch that may remain on disk
 /services/
 /.vercel/
+
+# Agent workspace
+/.superpowers/
