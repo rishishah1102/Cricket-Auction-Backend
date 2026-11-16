@@ -221,6 +221,7 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	}
 
 	var out Auction
+	wrote := false
 	err := mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
 		cur, err := s.repo.get(ctx, auctionID)
 		if err != nil {
@@ -246,6 +247,7 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID bson.ObjectID, 
 			out = cur
 			return nil
 		}
+		wrote = true
 		out, err = s.repo.updateVersioned(ctx, auctionID, in.Version, upd)
 		if errors.Is(err, errVersion) {
 			return apperr.Conflict("")
@@ -261,7 +263,7 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	if err != nil {
 		return Auction{}, wrapInternal(err)
 	}
-	if in.Rules != nil || len(set) > 0 {
+	if wrote {
 		s.record(ctx, auctionID, actorID, activity.TypeAuctionUpdated, nil)
 	}
 	return out, nil
@@ -387,11 +389,11 @@ func (s *Service) OnSignIn(ctx context.Context, userID bson.ObjectID, email stri
 	if err != nil {
 		return err
 	}
-	for _, id := range bound {
-		a, err := s.repo.get(ctx, id)
-		if err != nil {
-			continue
-		}
+	auctions, err := s.repo.listCards(ctx, bound)
+	if err != nil {
+		return err
+	}
+	for id, a := range auctions {
 		if a.Kind == KindLocal {
 			if err := s.ensurer.EnsureForMember(ctx, id, u); err != nil {
 				logx.From(ctx).Error("ensure player for invited member failed", zap.Error(err))

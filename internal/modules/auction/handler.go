@@ -3,6 +3,7 @@ package auction
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -41,7 +42,16 @@ type rulesBody struct {
 const decimalsMsg = "must be in crore with at most 2 decimals"
 
 func parseCr(n json.Number, key string, fields map[string]string) money.Cr {
-	v, err := money.ParseCr(n.String())
+	s := n.String()
+	switch {
+	case s == "":
+		fields[key] = "is required"
+		return 0
+	case strings.HasPrefix(s, "-"):
+		fields[key] = "must be zero or more"
+		return 0
+	}
+	v, err := money.ParseCr(s)
 	if err != nil {
 		fields[key] = decimalsMsg
 	}

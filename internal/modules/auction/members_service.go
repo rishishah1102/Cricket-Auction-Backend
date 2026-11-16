@@ -152,16 +152,20 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 		uid := existing.ID
 		m.UserID = &uid
 	}
-	if err := s.members.insert(ctx, m); err != nil {
-		if isDup(err) {
-			return Member{}, apperr.New(http.StatusConflict, apperr.AlreadyExists, "That person is already in this auction.")
+	err = mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+		if err := s.members.insert(ctx, m); err != nil {
+			return err
 		}
-		return Member{}, apperr.Internal(err)
+		if found && a.Kind == KindLocal {
+			return s.ensurer.EnsureForMember(ctx, auctionID, existing)
+		}
+		return nil
+	})
+	if isDup(err) {
+		return Member{}, apperr.New(http.StatusConflict, apperr.AlreadyExists, "That person is already in this auction.")
 	}
-	if found && a.Kind == KindLocal {
-		if err := s.ensurer.EnsureForMember(ctx, auctionID, existing); err != nil {
-			return Member{}, apperr.Internal(err)
-		}
+	if err != nil {
+		return Member{}, wrapInternal(err)
 	}
 	record(ctx, s.act, s.users, auctionID, actorID, activity.TypeMemberInvited, bson.M{"email": email, "role": string(in.Role)})
 	return m, nil
@@ -228,7 +232,7 @@ func (s *MembersService) Update(ctx context.Context, actorID, auctionID, memberI
 		if len(unset) > 0 {
 			upd = append(upd, bson.E{Key: "$unset", Value: unset})
 		}
-		out, err = s.members.update(ctx, memberID, upd)
+		out, err = s.members.update(ctx, auctionID, memberID, upd)
 		return err
 	})
 	if err != nil {
@@ -262,7 +266,7 @@ func (s *MembersService) Remove(ctx context.Context, actorID, auctionID, memberI
 			}
 		}
 		removed = cur
-		return s.members.delete(ctx, memberID)
+		return s.members.delete(ctx, auctionID, memberID)
 	})
 	if err != nil {
 		return wrapInternal(err)

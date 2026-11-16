@@ -32,10 +32,6 @@ func (r *membersRepo) getByUser(ctx context.Context, auctionID, userID bson.Obje
 	return r.findOne(ctx, bson.D{{Key: "auctionId", Value: auctionID}, {Key: "userId", Value: userID}}, "member")
 }
 
-func (r *membersRepo) getByEmail(ctx context.Context, auctionID bson.ObjectID, email string) (Member, error) {
-	return r.findOne(ctx, bson.D{{Key: "auctionId", Value: auctionID}, {Key: "email", Value: email}}, "member")
-}
-
 func (r *membersRepo) findOne(ctx context.Context, filter bson.D, what string) (Member, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -87,11 +83,11 @@ func (r *membersRepo) countAdmins(ctx context.Context, auctionID bson.ObjectID) 
 	return r.c.CountDocuments(ctx, bson.D{{Key: "auctionId", Value: auctionID}, {Key: "role", Value: RoleAdmin}})
 }
 
-func (r *membersRepo) update(ctx context.Context, id bson.ObjectID, update bson.D) (Member, error) {
+func (r *membersRepo) update(ctx context.Context, auctionID, id bson.ObjectID, update bson.D) (Member, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	var m Member
-	err := r.c.FindOneAndUpdate(ctx, bson.D{{Key: "_id", Value: id}}, update,
+	err := r.c.FindOneAndUpdate(ctx, bson.D{{Key: "_id", Value: id}, {Key: "auctionId", Value: auctionID}}, update,
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&m)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return Member{}, apperr.NotFound("member")
@@ -102,10 +98,10 @@ func (r *membersRepo) update(ctx context.Context, id bson.ObjectID, update bson.
 	return m, nil
 }
 
-func (r *membersRepo) delete(ctx context.Context, id bson.ObjectID) error {
+func (r *membersRepo) delete(ctx context.Context, auctionID, id bson.ObjectID) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	_, err := r.c.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	_, err := r.c.DeleteOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "auctionId", Value: auctionID}})
 	return err
 }
 

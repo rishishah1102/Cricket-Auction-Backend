@@ -37,7 +37,7 @@ expect 201 .data.version 1
 echo "== create: validation"
 req POST /auctions '{"name":"X Y Z","kind":"local","rules":{"purse":1,"basePrice":0.2,"squadMin":18}}' "$TA"
 expect 422 .error.code VALIDATION_FAILED
-expect 422 '.error.fields.purse | type' string
+expect 422 '.error.fields["rules.purse"] | type' string
 req POST /auctions '{"name":"Dec Test","kind":"local","rules":{"basePrice":0.123}}' "$TA"
 expect 422 '.error.fields["rules.basePrice"] | test("at most 2 decimals")' true
 req POST /auctions '{"name":"A","kind":"nope"}' "$TA"

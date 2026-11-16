@@ -34,7 +34,7 @@ func DefaultRules() Rules {
 }
 
 // ValidateRules checks every rule and reports all failing fields at once
-// (keys are the bare rule names, e.g. "purse", "increments[1].step").
+// (keys are prefixed, e.g. "rules.purse", "rules.increments[1].step").
 func ValidateRules(r Rules) error {
 	f := map[string]string{}
 
@@ -71,7 +71,11 @@ func ValidateRules(r Rules) error {
 	}
 
 	if len(f) > 0 {
-		return apperr.Validation(f)
+		prefixed := make(map[string]string, len(f))
+		for k, v := range f {
+			prefixed["rules."+k] = v
+		}
+		return apperr.Validation(prefixed)
 	}
 	return nil
 }
