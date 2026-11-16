@@ -11,6 +11,7 @@ import (
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/config"
 	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
@@ -46,6 +47,9 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 
 	// Each module appends its Indexes() here, e.g. specs = append(specs, auth.Indexes()...).
 	var specs []mongox.IndexSpec
+	specs = append(specs, activity.Indexes()...)
+	activityRepo := activity.NewRepo(db)
+	_ = activityRepo // used by modules from Task 8
 	idxCtx, idxCancel := context.WithTimeout(logx.With(ctx, log), 30*time.Second)
 	defer idxCancel()
 	if err := mongox.EnsureIndexes(idxCtx, db, specs...); err != nil {
