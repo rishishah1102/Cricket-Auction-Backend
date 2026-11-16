@@ -1,12 +1,19 @@
 package mail
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"mime"
+	"mime/quotedprintable"
 	"net"
+	nmail "net/mail"
 	"net/smtp"
+	"net/textproto"
 	"strconv"
 	"strings"
 	"time"
@@ -36,14 +43,25 @@ func (s *smtpMailer) Send(ctx context.Context, m Message) error {
 }
 
 func (s *smtpMailer) send(ctx context.Context, m Message) error {
-	if hasCRLF(m.To) || hasCRLF(s.from) || hasCRLF(s.fromName) {
-		return fmt.Errorf("invalid address")
+	for _, v := range []string{m.To, s.from, s.fromName} {
+		if hasCRLF(v) {
+			return fmt.Errorf("invalid address")
+		}
+	}
+	for _, v := range []string{m.To, s.from} {
+		a, err := nmail.ParseAddress(v)
+		if err != nil || a.Address != v {
+			return fmt.Errorf("invalid address")
+		}
+	}
+	body, err := s.build(m)
+	if err != nil {
+		return fmt.Errorf("build message: %w", err)
 	}
 	addr := net.JoinHostPort(s.host, strconv.Itoa(s.port))
 	tlsCfg := &tls.Config{ServerName: s.host, MinVersion: tls.VersionTLS12}
 
 	var conn net.Conn
-	var err error
 	if s.port == 465 {
 		conn, err = (&tls.Dialer{Config: tlsCfg}).DialContext(ctx, "tcp", addr)
 	} else {
@@ -80,16 +98,16 @@ func (s *smtpMailer) send(ctx context.Context, m Message) error {
 		}
 	}
 	if err := c.Mail(s.from); err != nil {
-		return fmt.Errorf("mail from: %w", err)
+		return protoErr("mail from", err)
 	}
 	if err := c.Rcpt(m.To); err != nil {
-		return fmt.Errorf("rcpt: %w", err)
+		return protoErr("rcpt", err)
 	}
 	w, err := c.Data()
 	if err != nil {
 		return fmt.Errorf("data: %w", err)
 	}
-	if _, err := w.Write(s.build(m)); err != nil {
+	if _, err := w.Write(body); err != nil {
 		return fmt.Errorf("write: %w", err)
 	}
 	if err := w.Close(); err != nil {
@@ -100,32 +118,59 @@ func (s *smtpMailer) send(ctx context.Context, m Message) error {
 
 func hasCRLF(v string) bool { return strings.ContainsAny(v, "\r\n") }
 
-func (s *smtpMailer) build(m Message) []byte {
-	const boundary = "cric-auction-alt"
-	from := s.from
-	if s.fromName != "" {
-		from = mime.QEncoding.Encode("utf-8", s.fromName) + " <" + s.from + ">"
+// protoErr keeps only the SMTP reply code: server text often echoes the
+// recipient address, which must not reach logs unmasked.
+func protoErr(stage string, err error) error {
+	var te *textproto.Error
+	if errors.As(err, &te) {
+		return fmt.Errorf("%s rejected (code %d)", stage, te.Code)
 	}
+	return fmt.Errorf("%s failed", stage)
+}
+
+func (s *smtpMailer) build(m Message) ([]byte, error) {
+	const boundary = "cric-auction-alt"
+	var idRand [12]byte
+	if _, err := rand.Read(idRand[:]); err != nil {
+		return nil, err
+	}
+	domain := "localhost"
+	if at := strings.LastIndexByte(s.from, '@'); at >= 0 && at < len(s.from)-1 {
+		domain = s.from[at+1:]
+	}
+	from := (&nmail.Address{Name: s.fromName, Address: s.from}).String()
 	subject := mime.QEncoding.Encode("utf-8", strings.NewReplacer("\r", " ", "\n", " ").Replace(m.Subject))
 
-	var b strings.Builder
+	var b bytes.Buffer
 	h := func(k, v string) { b.WriteString(k + ": " + v + "\r\n") }
 	h("From", from)
 	h("To", m.To)
 	h("Subject", subject)
 	h("Date", time.Now().UTC().Format(time.RFC1123Z))
+	h("Message-ID", "<"+hex.EncodeToString(idRand[:])+"@"+domain+">")
 	h("MIME-Version", "1.0")
 	h("Content-Type", `multipart/alternative; boundary="`+boundary+`"`)
 	b.WriteString("\r\n")
-	part := func(ctype, body string) {
+	part := func(ctype, body string) error {
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Type: " + ctype + "; charset=utf-8\r\n")
-		b.WriteString("Content-Transfer-Encoding: 8bit\r\n\r\n")
-		b.WriteString(strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\n", "\r\n"))
+		b.WriteString("Content-Transfer-Encoding: quoted-printable\r\n\r\n")
+		w := quotedprintable.NewWriter(&b)
+		if _, err := w.Write([]byte(body)); err != nil {
+			return err
+		}
+		if err := w.Close(); err != nil {
+			return err
+		}
 		b.WriteString("\r\n")
+		return nil
 	}
-	part("text/plain", m.Text)
-	part("text/html", m.HTML)
+	if err := part("text/plain", m.Text); err != nil {
+		return nil, err
+	}
+	if err := part("text/html", m.HTML); err != nil {
+		return nil, err
+	}
 	b.WriteString("--" + boundary + "--\r\n")
-	return []byte(b.String())
+	return b.Bytes(), nil
 }
