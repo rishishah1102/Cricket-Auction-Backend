@@ -34,6 +34,7 @@ func New(env, level string) (*zap.Logger, error) {
 		cfg.EncoderConfig.LevelKey = "level"
 		cfg.EncoderConfig.CallerKey = "caller"
 	}
+	cfg.Sampling = nil // sampling would drop access-log lines (same message every request)
 	cfg.Level = zap.NewAtomicLevelAt(lvl)
 	return cfg.Build()
 }
