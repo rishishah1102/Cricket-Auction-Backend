@@ -48,7 +48,9 @@ func Indexes() []mongox.IndexSpec {
 // Record stores an entry. It is best-effort: failures are logged and
 // swallowed. data["actorName"], when a string, is lifted into Entry.ActorName.
 func (r *Repo) Record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
-	ctx, cancel := context.WithTimeout(ctx, recordLimit)
+	// Detach from request cancellation so the entry survives a finished
+	// response; the timeout still bounds the write.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordLimit)
 	defer cancel()
 
 	e := Entry{
@@ -91,7 +93,7 @@ func (r *Repo) Recent(ctx context.Context, auctionID bson.ObjectID, limit int) (
 
 	cur, err := r.coll.Find(ctx, bson.D{{Key: "auctionId", Value: auctionID}},
 		options.Find().
-			SetSort(bson.D{{Key: "createdAt", Value: -1}, {Key: "_id", Value: -1}}).
+			SetSort(bson.D{{Key: "createdAt", Value: -1}}).
 			SetLimit(int64(limit)))
 	if err != nil {
 		return nil, err
