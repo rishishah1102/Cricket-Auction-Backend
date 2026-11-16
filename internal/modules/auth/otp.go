@@ -15,8 +15,10 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.uber.org/zap"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
@@ -89,6 +91,11 @@ func (s *otpStore) issue(ctx context.Context, email string, now time.Time) (stri
 	if err != nil {
 		return "", apperr.Internal(err)
 	}
+	// The TTL monitor must never delete a document whose code is still valid.
+	docExpiry := windowStart.Add(otpWindow)
+	if ce := now.Add(otpTTL); ce.After(docExpiry) {
+		docExpiry = ce
+	}
 	fields := bson.D{
 		{Key: "codeHash", Value: s.hash(email, code)},
 		{Key: "attempts", Value: 0},
@@ -96,7 +103,7 @@ func (s *otpStore) issue(ctx context.Context, email string, now time.Time) (stri
 		{Key: "windowStart", Value: windowStart},
 		{Key: "lastSentAt", Value: now},
 		{Key: "codeExpiresAt", Value: now.Add(otpTTL)},
-		{Key: "expiresAt", Value: windowStart.Add(otpWindow)},
+		{Key: "expiresAt", Value: docExpiry},
 	}
 
 	if !exists {
@@ -126,8 +133,11 @@ func (s *otpStore) issue(ctx context.Context, email string, now time.Time) (stri
 func (s *otpStore) reopenCooldown(ctx context.Context, email string) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	_, _ = s.c.UpdateOne(ctx, bson.D{{Key: "email", Value: email}},
+	_, err := s.c.UpdateOne(ctx, bson.D{{Key: "email", Value: email}},
 		bson.D{{Key: "$set", Value: bson.D{{Key: "lastSentAt", Value: time.Unix(0, 0).UTC()}}}})
+	if err != nil {
+		logx.From(ctx).Warn("reopen otp cooldown failed", logx.Email("email", email), zap.Error(err))
+	}
 }
 
 // check validates code for email, consuming one attempt. On success the

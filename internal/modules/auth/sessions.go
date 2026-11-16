@@ -84,8 +84,11 @@ func (s *sessionStore) rotate(ctx context.Context, token string, now time.Time) 
 
 	var old sessionDoc
 	err = s.c.FindOne(ctx, bson.D{{Key: "tokenHash", Value: hash}},
-		options.FindOne().SetProjection(bson.D{{Key: "userId", Value: 1}, {Key: "revokedAt", Value: 1}})).Decode(&old)
+		options.FindOne().SetProjection(bson.D{{Key: "_id", Value: 1}, {Key: "userId", Value: 1}, {Key: "revokedAt", Value: 1}})).Decode(&old)
 	if err == nil && old.RevokedAt != nil {
+		// Mark the presented session first so a rotation in flight can see it.
+		_, _ = s.c.UpdateOne(ctx, bson.D{{Key: "_id", Value: old.ID}},
+			bson.D{{Key: "$set", Value: bson.D{{Key: "reuseAt", Value: now}}}})
 		if rerr := s.revokeAll(ctx, old.UserID, now); rerr != nil {
 			return sessionDoc{}, rerr
 		}
@@ -114,4 +117,16 @@ func (s *sessionStore) revoke(ctx context.Context, token string) error {
 		return apperr.Internal(err)
 	}
 	return nil
+}
+
+// reuseDetected reports whether the (already revoked) session id had its token
+// replayed, meaning every session of the user is being revoked. Errors count
+// as detected: failing closed is safe here.
+func (s *sessionStore) reuseDetected(ctx context.Context, id bson.ObjectID) bool {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var d sessionDoc
+	err := s.c.FindOne(ctx, bson.D{{Key: "_id", Value: id}},
+		options.FindOne().SetProjection(bson.D{{Key: "reuseAt", Value: 1}})).Decode(&d)
+	return err != nil || d.ReuseAt != nil
 }

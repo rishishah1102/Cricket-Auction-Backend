@@ -84,7 +84,7 @@ func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in Update
 		}
 	}
 	if in.PhotoURL != nil {
-		if !s.validPhotoURL(*in.PhotoURL) {
+		if *in.PhotoURL != "" && !s.validPhotoURL(*in.PhotoURL) {
 			fields["photoUrl"] = "must be an https image hosted on " + s.cloudinaryHost
 		} else {
 			set = append(set, bson.E{Key: "photoUrl", Value: *in.PhotoURL})
@@ -112,29 +112,26 @@ func (s *Service) UpdateProfile(ctx context.Context, id bson.ObjectID, in Update
 		return User{}, apperr.Validation(fields)
 	}
 
-	cur, err := s.repo.get(ctx, id)
+	if len(set) == 0 {
+		return s.repo.get(ctx, id)
+	}
+	set = append(set, bson.E{Key: "updatedAt", Value: mongox.Now()})
+	u, err := s.repo.update(ctx, id, set)
 	if err != nil {
 		return User{}, err
 	}
-	if len(set) == 0 {
-		return cur, nil
-	}
-
-	// Onboarding completes once a name and a role are both present.
-	name, role := cur.Name, cur.Profile.Role
-	for _, e := range set {
-		switch e.Key {
-		case "name":
-			name = e.Value.(string)
-		case "profile.role":
-			role = e.Value.(string)
+	// Onboarding completes once a name and a role are both present. The
+	// conditional write is atomic, so concurrent updates cannot miss it.
+	if !u.Onboarded && u.Name != "" && u.Profile.Role != "" {
+		done, err := s.repo.markOnboarded(ctx, id)
+		if err != nil {
+			return User{}, err
+		}
+		if done {
+			return s.repo.get(ctx, id)
 		}
 	}
-	if !cur.Onboarded && name != "" && role != "" {
-		set = append(set, bson.E{Key: "onboarded", Value: true})
-	}
-	set = append(set, bson.E{Key: "updatedAt", Value: mongox.Now()})
-	return s.repo.update(ctx, id, set)
+	return u, nil
 }
 
 func (s *Service) validPhotoURL(raw string) bool {
@@ -145,7 +142,7 @@ func (s *Service) validPhotoURL(raw string) bool {
 	if err != nil {
 		return false
 	}
-	return u.Scheme == "https" && u.Hostname() == s.cloudinaryHost && u.User == nil
+	return u.Scheme == "https" && u.Hostname() == s.cloudinaryHost && u.User == nil && u.Port() == ""
 }
 
 func oneOf(v string, allowed []string) bool {

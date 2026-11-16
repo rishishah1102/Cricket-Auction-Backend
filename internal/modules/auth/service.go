@@ -115,9 +115,24 @@ func (s *Service) Refresh(ctx context.Context, token, ua, ip string) (Result, er
 	}
 	u, err := s.users.Get(ctx, old.UserID)
 	if err != nil {
+		if apperr.As(err).Code == apperr.NotFoundCode {
+			return Result{}, apperr.Unauthenticated(apperr.UnauthenticatedCode)
+		}
+		return Result{}, err
+	}
+	res, err := s.startSession(ctx, u, ua, ip, now)
+	if err != nil {
+		return Result{}, err
+	}
+	// A concurrent reuse detection may have revoked every session of this user
+	// after our rotate; if so the new session must not survive.
+	if s.sessions.reuseDetected(ctx, old.ID) {
+		if err := s.sessions.revoke(ctx, res.RefreshToken); err != nil {
+			return Result{}, err
+		}
 		return Result{}, apperr.Unauthenticated(apperr.UnauthenticatedCode)
 	}
-	return s.startSession(ctx, u, ua, ip, now)
+	return res, nil
 }
 
 // Logout revokes the session behind token. Unknown tokens are not an error.

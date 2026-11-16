@@ -53,4 +53,6 @@ type sessionDoc struct {
 	LastUsedAt time.Time     `bson:"lastUsedAt"`
 	ExpiresAt  time.Time     `bson:"expiresAt"`
 	RevokedAt  *time.Time    `bson:"revokedAt"`
+	// ReuseAt is set on a revoked session when its token is presented again.
+	ReuseAt *time.Time `bson:"reuseAt,omitempty"`
 }

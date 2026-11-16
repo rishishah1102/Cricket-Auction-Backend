@@ -95,6 +95,10 @@ func Load(getenv func(string) string) (Config, error) {
 		},
 	}
 
+	if cfg.CloudinaryHost == "" || strings.ContainsAny(cfg.CloudinaryHost, "/:@ ") {
+		bad("CLOUDINARY_HOST must be a bare host name")
+	}
+
 	for _, o := range strings.Split(get("CORS_ORIGINS", ""), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)

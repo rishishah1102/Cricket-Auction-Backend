@@ -102,3 +102,20 @@ func (r *repo) update(ctx context.Context, id bson.ObjectID, set bson.D) (User, 
 	}
 	return u, nil
 }
+
+// markOnboarded flips onboarded when name and role are both set. It reports
+// whether it changed the document.
+func (r *repo) markOnboarded(ctx context.Context, id bson.ObjectID) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	res, err := r.c.UpdateOne(ctx, bson.D{
+		{Key: "_id", Value: id},
+		{Key: "onboarded", Value: false},
+		{Key: "name", Value: bson.D{{Key: "$ne", Value: ""}}},
+		{Key: "profile.role", Value: bson.D{{Key: "$ne", Value: ""}}},
+	}, bson.D{{Key: "$set", Value: bson.D{{Key: "onboarded", Value: true}}}})
+	if err != nil {
+		return false, apperr.Internal(err)
+	}
+	return res.ModifiedCount > 0, nil
+}
