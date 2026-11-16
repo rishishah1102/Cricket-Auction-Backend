@@ -12,6 +12,9 @@ import (
 const (
 	envDevelopment = "development"
 	minSecretBytes = 32
+
+	defaultCricbuzzHost = "crickbuzz-official-apis.p.rapidapi.com"
+	defaultLeaseSeconds = 60
 )
 
 type MailConfig struct {
@@ -33,7 +36,25 @@ type LiveKitConfig struct {
 
 type CricbuzzConfig struct {
 	APIKey  string
-	APIHost string
+	APIHost string // defaults to defaultCricbuzzHost
+	// MonthlyQuota caps Cricbuzz requests per UTC month (1..100000).
+	MonthlyQuota int
+	// FixtureDir serves recorded responses instead of calling RapidAPI (development only).
+	FixtureDir string
+	// FixtureDelay slows each fixture read (development only).
+	FixtureDelay time.Duration
+}
+
+// Enabled reports whether the Cricbuzz client can serve requests.
+func (c CricbuzzConfig) Enabled() bool { return c.APIKey != "" || c.FixtureDir != "" }
+
+type SeasonConfig struct {
+	// CronSecret guards the external cron endpoint; empty disables it.
+	CronSecret []byte
+	// SyncEvery is the in-process sync ticker period; 0 disables it.
+	SyncEvery time.Duration
+	// LeaseTTL is how long a fixture sync lease lasts.
+	LeaseTTL time.Duration
 }
 
 type Config struct {
@@ -54,6 +75,7 @@ type Config struct {
 	Mail     MailConfig
 	LiveKit  LiveKitConfig
 	Cricbuzz CricbuzzConfig
+	Season   SeasonConfig
 
 	CloudinaryHost string
 
@@ -97,9 +119,48 @@ func Load(getenv func(string) string) (Config, error) {
 			APISecret: get("LIVEKIT_API_SECRET", ""),
 		},
 		Cricbuzz: CricbuzzConfig{
-			APIKey:  get("CRICBUZZ_API_KEY", ""),
-			APIHost: get("CRICBUZZ_API_HOST", ""),
+			APIKey:     get("CRICBUZZ_API_KEY", ""),
+			APIHost:    get("CRICBUZZ_API_HOST", defaultCricbuzzHost),
+			FixtureDir: get("CRICBUZZ_FIXTURE_DIR", ""),
 		},
+	}
+
+	if q, err := strconv.Atoi(get("CRICBUZZ_MONTHLY_QUOTA", "200")); err != nil || q < 1 || q > 100000 {
+		bad("CRICBUZZ_MONTHLY_QUOTA must be a number from 1 to 100000")
+	} else {
+		cfg.Cricbuzz.MonthlyQuota = q
+	}
+	if strings.ContainsAny(cfg.Cricbuzz.APIHost, "/:@ ") {
+		bad("CRICBUZZ_API_HOST must be a bare host name")
+	}
+	if cfg.Cricbuzz.FixtureDir != "" && cfg.Env != envDevelopment {
+		bad("CRICBUZZ_FIXTURE_DIR is allowed only when APP_ENV=development")
+	}
+	if ms, err := strconv.Atoi(get("CRICBUZZ_FIXTURE_DELAY_MS", "0")); err != nil || ms < 0 || ms > 60000 {
+		bad("CRICBUZZ_FIXTURE_DELAY_MS must be a number from 0 to 60000")
+	} else if ms > 0 && cfg.Env != envDevelopment {
+		bad("CRICBUZZ_FIXTURE_DELAY_MS is allowed only when APP_ENV=development")
+	} else {
+		cfg.Cricbuzz.FixtureDelay = time.Duration(ms) * time.Millisecond
+	}
+
+	if v := getenv("SEASON_CRON_SECRET"); v != "" {
+		if len(v) < minSecretBytes {
+			bad("SEASON_CRON_SECRET must be empty or at least %d bytes", minSecretBytes)
+		}
+		cfg.Season.CronSecret = []byte(v)
+	}
+	if mins, err := strconv.Atoi(get("SEASON_SYNC_EVERY_MINUTES", "30")); err != nil || (mins != 0 && (mins < 5 || mins > 1440)) {
+		bad("SEASON_SYNC_EVERY_MINUTES must be 0 or a number from 5 to 1440")
+	} else {
+		cfg.Season.SyncEvery = time.Duration(mins) * time.Minute
+	}
+	if secs, err := strconv.Atoi(get("SEASON_LEASE_SECONDS", strconv.Itoa(defaultLeaseSeconds))); err != nil || secs < 1 || secs > 3600 {
+		bad("SEASON_LEASE_SECONDS must be a number from 1 to 3600")
+	} else if secs != defaultLeaseSeconds && cfg.Env != envDevelopment {
+		bad("SEASON_LEASE_SECONDS other than %d is allowed only when APP_ENV=development", defaultLeaseSeconds)
+	} else {
+		cfg.Season.LeaseTTL = time.Duration(secs) * time.Second
 	}
 
 	if cfg.CloudinaryHost == "" || strings.ContainsAny(cfg.CloudinaryHost, "/:@ ") {

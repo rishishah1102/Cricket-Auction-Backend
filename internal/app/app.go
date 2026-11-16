@@ -17,9 +17,11 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/live"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/player"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/season"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/workspace"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/cricbuzz"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
@@ -108,6 +110,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	specs = append(specs, team.Indexes()...)
 	specs = append(specs, player.Indexes()...)
 	specs = append(specs, live.Indexes()...)
+	specs = append(specs, season.Indexes()...)
 	activityRepo := activity.NewRepo(db)
 
 	teamSvc := team.NewService(team.Deps{
@@ -134,6 +137,14 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 		cleanup(cctx)
 		return nil, nil, fmt.Errorf("ensure indexes: %w", err)
 	}
+
+	cbMeter := season.NewMeter(db, cfg.Cricbuzz.MonthlyQuota, cfg.Cricbuzz.FixtureDir != "")
+	cbClient := cricbuzz.New(cricbuzz.Options{
+		APIKey: cfg.Cricbuzz.APIKey, APIHost: cfg.Cricbuzz.APIHost,
+		FixtureDir: cfg.Cricbuzz.FixtureDir, FixtureDelay: cfg.Cricbuzz.FixtureDelay,
+	}, cbMeter, log)
+	log.Info("cricbuzz", zap.Bool("enabled", cbClient.Enabled()), zap.Bool("fixtureMode", cbClient.FixtureMode()),
+		zap.Int("monthlyQuota", cfg.Cricbuzz.MonthlyQuota))
 
 	hub := realtime.NewHub(log,
 		live.NewFactory(live.EngineDeps{
@@ -171,6 +182,9 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 				Auctions: auctionMod.Service, Teams: teamSvc, Members: auctionMod.Members,
 				Activity: activityRepo, Players: playerSvc,
 			}), auctionMod.Scoped),
+			season.NewRoutes(season.Deps{
+				DB: db, Auctions: auctionMod.Service, Cricbuzz: cbClient, Meter: cbMeter,
+			}, auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {
 			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
