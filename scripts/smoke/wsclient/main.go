@@ -9,7 +9,7 @@
 // Blank lines and lines starting with # are ignored; ${VAR} expands from
 // saved variables, then the environment. Commands:
 //
-//	conn NAME TOKEN AUCTION_ID [noread]  dial, auth, join, wait <= 3 s for snapshot.
+//	conn NAME TOKEN AUCTION_ID [noread]  dial, auth, join, wait <= 5 s for snapshot.
 //	                                      noread: SO_RCVBUF=2048 and stop reading after the
 //	                                      snapshot until a `closed` on NAME resumes reading
 //	dial NAME                            dial only (handshake tests); then use send/closed
@@ -60,8 +60,9 @@ import (
 )
 
 const (
-	expectWait = 3 * time.Second
-	closedWait = 5 * time.Second
+	expectWait   = 3 * time.Second
+	snapshotWait = 5 * time.Second // a cold room loads from Mongo first
+	closedWait   = 5 * time.Second
 )
 
 var (
@@ -413,7 +414,7 @@ func (c *wconn) connect(verb string) {
 		fail("%s %s: join: %v", verb, c.name, err)
 		return
 	}
-	m, err := c.next("snapshot", expectWait)
+	m, err := c.next("snapshot", snapshotWait)
 	if err != nil {
 		fail("%s %s: no snapshot: %v", verb, c.name, err)
 		return

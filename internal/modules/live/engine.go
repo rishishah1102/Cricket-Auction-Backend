@@ -8,6 +8,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.uber.org/zap"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
@@ -84,63 +85,103 @@ var _ realtime.Handler = (*Engine)(nil)
 // progress completes during shutdown; every repo call adds its own timeout.
 func dbCtx(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
 
-// Load rebuilds the room state from Mongo.
+// Load rebuilds the room state from Mongo in two parallel phases: auction,
+// teams, media and the last lot; then the open lot's player and bids (or the
+// last closed lot's player name). Each goroutine writes only its own locals;
+// e.* is assigned after Wait. Load never writes to the DB.
 func (e *Engine) Load(ctx context.Context) error {
 	ctx = dbCtx(ctx)
-	a, err := e.d.Auctions.Get(ctx, e.auctionID)
-	if err != nil {
-		return err
-	}
-	teams, err := e.d.Teams.List(ctx, e.auctionID)
-	if err != nil {
-		return err
-	}
-	media, err := e.repo.mediaState(ctx, e.auctionID)
-	if err != nil {
-		return apperr.Internal(err)
-	}
-	e.auction, e.teams, e.media = a, teams, media
-	e.lot, e.player, e.bids, e.lastClosed = nil, nil, nil, nil
 
-	if ls := a.LiveState; ls != nil && ls.LotID != nil {
-		l, ok, err := e.repo.getLot(ctx, *ls.LotID)
-		if err != nil {
+	var (
+		a        auction.Auction
+		teams    []team.Team
+		media    MediaState
+		last     Lot
+		haveLast bool
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { a, err = e.d.Auctions.Get(gctx, e.auctionID); return err })
+	g.Go(func() (err error) { teams, err = e.d.Teams.List(gctx, e.auctionID); return err })
+	g.Go(func() (err error) {
+		if media, err = e.repo.mediaState(gctx, e.auctionID); err != nil {
 			return apperr.Internal(err)
 		}
-		if ok && l.Status == LotOpen {
-			p, err := e.d.Players.Get(ctx, e.auctionID, l.PlayerID)
-			if err != nil {
-				return err
-			}
-			bids, err := e.repo.lotBids(ctx, l.ID)
+		return nil
+	})
+	g.Go(func() (err error) {
+		if last, haveLast, err = e.repo.lastLot(gctx, e.auctionID); err != nil {
+			return apperr.Internal(err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	// The open lot is normally the last lot; fetch it only when it is not.
+	var (
+		lot     Lot
+		haveLot bool
+	)
+	if ls := a.LiveState; ls != nil && ls.LotID != nil {
+		if haveLast && last.ID == *ls.LotID {
+			lot, haveLot = last, true
+		} else {
+			l, ok, err := e.repo.getLot(ctx, *ls.LotID)
 			if err != nil {
 				return apperr.Internal(err)
 			}
-			l.Top = nil // bids are the source of truth; lots.top is a cache
-			if n := len(bids); n > 0 {
-				b := bids[n-1]
-				l.Top = &Top{TeamID: b.TeamID, BidID: b.ID, Amount: b.Amount}
-			}
-			e.lot, e.player, e.bids = &l, &p, bids
-			return nil
+			lot, haveLot = l, ok
 		}
 	}
 
-	last, ok, err := e.repo.lastLot(ctx, e.auctionID)
-	if err != nil {
-		return apperr.Internal(err)
-	}
-	if ok && (last.Status == LotSold || last.Status == LotUnsold) {
+	var (
+		p          player.Player
+		bids       []Bid
+		lastClosed *LastClosed
+		open       = haveLot && lot.Status == LotOpen
+	)
+	g, gctx = errgroup.WithContext(ctx)
+	switch {
+	case open:
+		g.Go(func() (err error) { p, err = e.d.Players.Get(gctx, e.auctionID, lot.PlayerID); return err })
+		g.Go(func() (err error) {
+			if bids, err = e.repo.lotBids(gctx, lot.ID); err != nil {
+				return apperr.Internal(err)
+			}
+			return nil
+		})
+	case haveLast && (last.Status == LotSold || last.Status == LotUnsold):
 		lc := &LastClosed{LotID: last.ID, LotNo: last.LotNo, PlayerID: last.PlayerID, Status: last.Status}
-		if p, err := e.d.Players.Get(ctx, e.auctionID, last.PlayerID); err == nil {
-			lc.PlayerName = p.Name
-		} else if apperr.As(err).Code != apperr.NotFoundCode {
-			return err
-		}
 		if last.Status == LotSold && last.Top != nil {
 			lc.TeamID, lc.Price = &last.Top.TeamID, last.Top.Amount
 		}
-		e.lastClosed = lc
+		lastClosed = lc
+		g.Go(func() error {
+			lp, err := e.d.Players.Get(gctx, e.auctionID, last.PlayerID)
+			if err == nil {
+				lc.PlayerName = lp.Name
+				return nil
+			}
+			if apperr.As(err).Code == apperr.NotFoundCode {
+				return nil
+			}
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return err
+	}
+
+	e.auction, e.teams, e.media = a, teams, media
+	e.lot, e.player, e.bids, e.lastClosed = nil, nil, nil, lastClosed
+	if open {
+		lot.Top = nil // bids are the source of truth; lots.top is a cache
+		if n := len(bids); n > 0 {
+			b := bids[n-1]
+			lot.Top = &Top{TeamID: b.TeamID, BidID: b.ID, Amount: b.Amount}
+		}
+		e.lot, e.player, e.bids, e.lastClosed = &lot, &p, bids, nil
 	}
 	return nil
 }

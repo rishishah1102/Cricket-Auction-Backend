@@ -84,6 +84,24 @@ log live ops answer NOT_LIVE until Task 3
 send O1 {"t":"bid","ref":"b1","lotId":"x","amount":0.2}
 expect O1 ack ref=b1 ok=false error.code=NOT_LIVE
 
+log a well-formed command with a bad field is acked VALIDATION_FAILED; the socket stays open
+send O1 {"t":"bid","ref":"v1","lotId":"x","amount":0.205}
+expect O1 ack ref=v1 ok=false error.code=VALIDATION_FAILED
+send O1 {"t":"debug","ref":"v2","op":"flood","n":"x"}
+expect O1 ack ref=v2 ok=false error.code=VALIDATION_FAILED
+send O1 {"t":"bid","ref":"v3","lotId":"x","amount":-1}
+expect O1 ack ref=v3 ok=false error.code=VALIDATION_FAILED
+send O1 {"t":"resync"}
+expect O1 snapshot data.me.role=owner
+
+log a malformed envelope closes 4400 (not JSON / no "t")
+conn M1 ${TV} ${AID}
+send M1 this is not json
+closed M1 4400
+conn M2 ${TV} ${AID}
+send M2 {"ref":"no-type"}
+closed M2 4400
+
 log resync keeps the epoch
 send A {"t":"resync"}
 expect A snapshot epoch=${EPOCH} data.auction.status=draft

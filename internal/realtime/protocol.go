@@ -4,7 +4,6 @@ package realtime
 
 import (
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/coder/websocket"
@@ -146,13 +145,6 @@ type eventMsg struct {
 	Seq   int64  `json:"seq"`
 	Epoch int64  `json:"epoch"`
 	Data  any    `json:"data"`
-}
-
-type snapshotMsg struct {
-	T     string          `json:"t"`
-	Seq   int64           `json:"seq"`
-	Epoch int64           `json:"epoch"`
-	Data  json.RawMessage `json:"data"`
 }
 
 type ackErr struct {

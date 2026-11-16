@@ -216,6 +216,10 @@ func (h *Hub) handshake(conn *websocket.Conn) (Peer, bson.ObjectID, websocket.St
 			_ = conn.Close(CloseNotFound, apperr.NotFoundCode)
 			return Peer{}, auctionID, CloseNotFound, false
 		default:
+			if h.ctx.Err() != nil { // shutting down mid-authorize
+				_ = conn.Close(CloseUnavailable, "server shutting down")
+				return Peer{}, auctionID, CloseUnavailable, false
+			}
 			h.log.Error("ws authorize failed", zap.String("auctionId", auctionID.Hex()), zap.Error(err))
 			_ = conn.Close(CloseInternal, closeReasonInternal)
 			return Peer{}, auctionID, CloseInternal, false
@@ -282,10 +286,24 @@ func (h *Hub) attach(c *client, auctionID bson.ObjectID) (*room, websocket.Statu
 		}
 		select {
 		case r.register <- c:
-			if code := <-c.reply; code != 0 {
-				return nil, code
+			// The room answers right after receiving; done covers a room
+			// that dies in between.
+			select {
+			case code := <-c.reply:
+				if code != 0 {
+					return nil, code
+				}
+				return r, 0
+			case <-r.done:
+				select {
+				case code := <-c.reply:
+					if code == 0 {
+						return r, 0 // accepted; the exiting room has kicked c
+					}
+					return nil, code
+				default:
+				}
 			}
-			return r, 0
 		case <-r.done:
 		}
 	}
@@ -306,15 +324,34 @@ func (c *client) readPump(r *room) websocket.StatusCode {
 		if c.kickedCode() != -1 {
 			continue // closing: drain until the handshake completes
 		}
+		if typ != websocket.MessageText {
+			c.kick(CloseBadMessage, "bad message", true)
+			continue
+		}
 		in := new(Inbound)
-		if typ != websocket.MessageText || json.Unmarshal(data, in) != nil || in.T == "" {
+		if err := json.Unmarshal(data, in); err != nil {
+			// A well-formed command with a bad field (an amount with 3
+			// decimals, "n":"x") gets a VALIDATION_FAILED ack; anything that
+			// is not a JSON object with "t" is a protocol error.
+			var env struct {
+				T   string `json:"t"`
+				Ref string `json:"ref"`
+			}
+			if json.Unmarshal(data, &env) != nil || env.T == "" {
+				c.kick(CloseBadMessage, "bad message", true)
+				continue
+			}
+			c.ackIfOpen(ackFail(env.Ref, apperr.ValidationFailed, "Some fields are invalid. Amounts are in crore with at most 2 decimals.", nil))
+			continue
+		}
+		if in.T == "" {
 			c.kick(CloseBadMessage, "bad message", true)
 			continue
 		}
 		select {
 		case r.cmds <- cmd{c: c, in: in}:
 		default:
-			c.offer(ackFail(in.Ref, apperr.Busy, "The room is busy. Try again.", nil))
+			c.ackIfOpen(ackFail(in.Ref, apperr.Busy, "The room is busy. Try again.", nil))
 		}
 	}
 }
@@ -333,7 +370,14 @@ func (h *Hub) Snapshot(ctx context.Context, auctionID bson.ObjectID, p Peer) (js
 		req := snapReq{peer: p, reply: make(chan json.RawMessage, 1)}
 		select {
 		case r.snaps <- req:
-			return <-req.reply, nil
+			select {
+			case b := <-req.reply:
+				return b, nil
+			case <-r.done:
+				return nil, busy
+			case <-ctx.Done():
+				return nil, busy.WithCause(ctx.Err())
+			}
 		case <-r.done:
 		case <-ctx.Done():
 			return nil, busy.WithCause(ctx.Err())

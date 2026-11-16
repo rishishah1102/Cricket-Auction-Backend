@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +62,7 @@ type room struct {
 	emptySince time.Time
 	presDirty  bool
 	presJSON   []byte
+	inCallN    int // distinct users in the call, counted with presence
 	flood      *flood
 }
 
@@ -103,11 +105,16 @@ func (r *room) run() {
 	r.epoch = start.UnixMilli()
 	r.emptySince = start
 	if err := r.h.Load(r.ctx); err != nil {
+		if r.ctx.Err() != nil { // shutdown raced the load
+			r.log.Info("live room load aborted by shutdown", zap.Error(err))
+			r.refuseWaiting(CloseUnavailable)
+			return
+		}
 		r.log.Error("live room load failed", zap.Error(err))
 		r.refuseWaiting(CloseInternal)
 		return
 	}
-	r.log.Debug("live room started")
+	r.log.Debug("live room started", zap.Int64("loadMs", time.Since(start).Milliseconds()))
 
 	tick := time.NewTicker(tickEvery)
 	defer tick.Stop()
@@ -137,7 +144,7 @@ func (r *room) run() {
 			if r.presDirty {
 				r.flushPresence()
 			}
-			r.h.Tick(r.ctx, now, r.inCall())
+			r.h.Tick(r.ctx, now, r.inCallN)
 			if len(r.clients) == 0 && now.Sub(r.emptySince) >= r.hub.opts.IdleAfter {
 				r.h.Close(r.ctx)
 				return
@@ -213,18 +220,22 @@ func (r *room) unicast(c *client, msg []byte) {
 }
 
 func (r *room) slow(c *client) {
+	if c.kickedCode() != -1 { // already closing (e.g. bad message): just drop it
+		r.leave(c)
+		return
+	}
 	r.log.Warn("ws slow consumer evicted", zap.String("userId", c.peer.UserID.Hex()), zap.String("role", c.peer.Role))
 	r.evict(c, CloseSlowConsumer, "slow consumer", false)
 }
 
 // broadcast marshals once and offers the same bytes to every client.
 func (r *room) broadcast(t string, data any) {
-	r.seq++
-	b, err := json.Marshal(eventMsg{T: t, Seq: r.seq, Epoch: r.epoch, Data: data})
+	b, err := json.Marshal(eventMsg{T: t, Seq: r.seq + 1, Epoch: r.epoch, Data: data})
 	if err != nil {
 		r.log.Error("marshal event", zap.String("t", t), zap.Error(err))
 		return
 	}
+	r.seq++ // only events that are sent consume a seq
 	for c := range r.clients {
 		if !c.offer(b) {
 			r.slow(c)
@@ -256,9 +267,17 @@ func (r *room) snapshot(p Peer) json.RawMessage {
 	return b
 }
 
+// snapshotMsg builds the envelope by appending, so the data is not re-compacted.
 func (r *room) snapshotMsg(p Peer) []byte {
-	b, _ := json.Marshal(snapshotMsg{T: "snapshot", Seq: r.seq, Epoch: r.epoch, Data: r.snapshot(p)})
-	return b
+	data := r.snapshot(p)
+	b := make([]byte, 0, len(data)+64)
+	b = append(b, `{"t":"snapshot","seq":`...)
+	b = strconv.AppendInt(b, r.seq, 10)
+	b = append(b, `,"epoch":`...)
+	b = strconv.AppendInt(b, r.epoch, 10)
+	b = append(b, `,"data":`...)
+	b = append(b, data...)
+	return append(b, '}')
 }
 
 func (r *room) handle(m cmd) {
@@ -371,16 +390,6 @@ func (r *room) notice(n Notice) {
 	}
 }
 
-func (r *room) inCall() int {
-	seen := map[bson.ObjectID]struct{}{}
-	for c := range r.clients {
-		if c.inCall {
-			seen[c.peer.UserID] = struct{}{}
-		}
-	}
-	return len(seen)
-}
-
 // presenceJSON counts distinct users per role; people lists admins and owners.
 func (r *room) presenceJSON() []byte {
 	type agg struct {
@@ -422,6 +431,7 @@ func (r *room) presenceJSON() []byte {
 		}
 		return pr.People[i].Name < pr.People[j].Name
 	})
+	r.inCallN = pr.InCall
 	b, _ := json.Marshal(pr)
 	return b
 }

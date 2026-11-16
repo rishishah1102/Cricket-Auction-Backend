@@ -79,6 +79,14 @@ func (c *client) offer(msg []byte) bool {
 	}
 }
 
+// ackIfOpen queues an ack from the read pump unless the client is already
+// being closed. A full buffer drops the ack: the room evicts slow clients.
+func (c *client) ackIfOpen(msg []byte) {
+	if c.kickedCode() == -1 {
+		c.offer(msg)
+	}
+}
+
 // writePump owns every write to the socket. It exits on ctx cancel, on a
 // kick (after the close handshake) or on a write/ping failure.
 func (c *client) writePump(done chan<- struct{}) {
@@ -135,8 +143,11 @@ func (c *client) write(msg []byte) bool {
 // pump keeps reading meanwhile, so the peer's close frame is consumed.
 func (c *client) closeKicked() {
 	if c.kickFlush {
+		// One deadline for the whole flush, not one per message.
+		fctx, cancel := context.WithTimeout(c.ctx, writeTimeout)
+		defer cancel()
 		for n := len(c.send); n > 0; n-- {
-			if !c.write(<-c.send) {
+			if c.conn.Write(fctx, websocket.MessageText, <-c.send) != nil {
 				c.cancel()
 				return
 			}

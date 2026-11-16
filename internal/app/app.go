@@ -58,6 +58,12 @@ func (cs cascaders) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID
 	return nil
 }
 
+// Shutdown budgets for cleanup (main's http.Server.Shutdown runs before it).
+const (
+	hubShutdownBudget     = 4 * time.Second
+	mongoDisconnectBudget = 4 * time.Second
+)
+
 // Build constructs the dependency graph and returns the handler plus a cleanup
 // that releases external connections. GET /ws goes straight to the realtime
 // hub (outside gin); everything else goes to the gin engine.
@@ -139,11 +145,17 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	)
 	mongoCleanup := cleanup
 	cleanup = func(ctx context.Context) {
-		// Rooms announce server.restarting and close their sockets before Mongo goes away.
-		if err := hub.Shutdown(ctx); err != nil {
+		// Rooms announce server.restarting and close their sockets before
+		// Mongo goes away. The hub and the disconnect each get their own
+		// budget, so slow socket closes cannot starve the disconnect.
+		hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), hubShutdownBudget)
+		if err := hub.Shutdown(hctx); err != nil {
 			log.Error("live hub shutdown", zap.Error(err))
 		}
-		mongoCleanup(ctx)
+		hcancel()
+		mctx, mcancel := context.WithTimeout(context.WithoutCancel(ctx), mongoDisconnectBudget)
+		defer mcancel()
+		mongoCleanup(mctx)
 	}
 
 	router := httpx.NewRouter(httpx.Deps{
