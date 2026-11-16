@@ -96,6 +96,16 @@
           "fours": 0,
           "sixes": 0,
           "iskeeper": false
+        },
+        {
+          "id": 10,
+          "name": "Lee Kay",
+          "outdec": "C *Dan Fox\u2020 B MAX REED (c)",
+          "runs": 3,
+          "balls": 3,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
         }
       ],
       "bowler": [
@@ -137,6 +147,26 @@
           "maidens": 0,
           "wickets": 0,
           "runs": 25,
+          "dots": 0
+        },
+        {
+          "id": 35,
+          "name": "Max Reed",
+          "overs": "4",
+          "economy": "",
+          "maidens": 0,
+          "wickets": 1,
+          "runs": 28,
+          "dots": 0
+        },
+        {
+          "id": 36,
+          "name": "Nat Pike",
+          "overs": "3.4",
+          "economy": "",
+          "maidens": 0,
+          "wickets": 0,
+          "runs": 22,
           "dots": 0
         }
       ]

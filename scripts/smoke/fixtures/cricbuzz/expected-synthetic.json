@@ -191,6 +191,46 @@
     "_note": "fielded only (never batted or bowled): 2 catches 16 (Black, Ives), no appearance bonus, no 3-catch bonus"
   },
   {
+    "name": "Lee Kay",
+    "team": "ALP",
+    "points": 7,
+    "batting": 3,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "3 off 3 =3; +4 =7; outdec has markers and odd case, still parsed as caught"
+  },
+  {
+    "name": "Max Reed",
+    "team": "BET",
+    "points": 44,
+    "batting": 0,
+    "bowling": 40,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "economy string empty: 28 runs in 4 overs = 168/24 = 7.00 <=7 +10; wkt (cleaned 'MAX REED (c)' matches) 30 =40; +4 =44"
+  },
+  {
+    "name": "Nat Pike",
+    "team": "BET",
+    "points": 14,
+    "batting": 0,
+    "bowling": 10,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "economy empty: 3.4 overs = 22 balls, 22 runs: 132/22 = 6.00 exactly (not <6) -> <=7 +10; +4 =14"
+  },
+  {
+    "name": "Dan Fox",
+    "team": "BET",
+    "points": 8,
+    "batting": 0,
+    "bowling": 0,
+    "fielding": 8,
+    "bonus": 0,
+    "_note": "fielder only, name cleaned of * and dagger: catch +8, no bonus"
+  },
+  {
     "name": "Gus Hale",
     "team": "BET",
     "points": 10,

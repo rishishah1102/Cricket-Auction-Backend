@@ -35,37 +35,37 @@ type Dismissal struct {
 }
 
 var (
-	reHitWicket    = regexp.MustCompile(`^hit wicket b (.+)$`)
-	reCaughtBowled = regexp.MustCompile(`^c (?:and|&) b (.+)$`)
-	reCaught       = regexp.MustCompile(`^c (.+?) b (.+)$`)
-	reStumped      = regexp.MustCompile(`^st (.+?) b (.+)$`)
-	reRunOut2      = regexp.MustCompile(`^run out \((.+?)/(.+?)\)$`)
-	reRunOut1      = regexp.MustCompile(`^run out \((.+?)\)$`)
-	reLBW          = regexp.MustCompile(`^lbw b (.+)$`)
-	reBowled       = regexp.MustCompile(`^b (.+)$`)
+	reHitWicket    = regexp.MustCompile(`(?i)^hit wicket b (.+)$`)
+	reCaughtBowled = regexp.MustCompile(`(?i)^c (?:and|&) b (.+)$`)
+	reCaught       = regexp.MustCompile(`(?i)^c (.+?) b (.+)$`)
+	reStumped      = regexp.MustCompile(`(?i)^st (.+?) b (.+)$`)
+	reRunOut2      = regexp.MustCompile(`(?i)^run out \((.+?)/(.+?)\)$`)
+	reRunOut1      = regexp.MustCompile(`(?i)^run out \((.+?)\)$`)
+	reLBW          = regexp.MustCompile(`(?i)^lbw b (.+)$`)
+	reBowled       = regexp.MustCompile(`(?i)^b (.+)$`)
 )
 
 // ParseDismissal parses an outdec string; the first matching pattern wins.
 func ParseDismissal(s string) Dismissal {
 	s = strings.TrimSpace(s)
 	switch {
-	case s == "" || s == "not out":
+	case s == "" || strings.EqualFold(s, "not out"):
 		return Dismissal{Kind: NotOut}
-	case strings.HasPrefix(s, "retired"):
+	case len(s) >= 7 && strings.EqualFold(s[:7], "retired"):
 		return Dismissal{Kind: Retired}
 	}
 	if m := reHitWicket.FindStringSubmatch(s); m != nil {
-		return Dismissal{Kind: HitWicket, Bowler: strings.TrimSpace(m[1])}
+		return Dismissal{Kind: HitWicket, Bowler: cleanName(m[1])}
 	}
 	if m := reCaughtBowled.FindStringSubmatch(s); m != nil {
-		b := strings.TrimSpace(m[1])
+		b := cleanName(m[1])
 		return Dismissal{Kind: CaughtAndBowled, Fielder: b, Bowler: b}
 	}
 	if m := reCaught.FindStringSubmatch(s); m != nil {
-		return Dismissal{Kind: Caught, Fielder: fielderName(m[1]), Bowler: strings.TrimSpace(m[2])}
+		return Dismissal{Kind: Caught, Fielder: fielderName(m[1]), Bowler: cleanName(m[2])}
 	}
 	if m := reStumped.FindStringSubmatch(s); m != nil {
-		return Dismissal{Kind: Stumped, Fielder: fielderName(m[1]), Bowler: strings.TrimSpace(m[2])}
+		return Dismissal{Kind: Stumped, Fielder: fielderName(m[1]), Bowler: cleanName(m[2])}
 	}
 	if m := reRunOut2.FindStringSubmatch(s); m != nil {
 		return Dismissal{Kind: RunOut, Thrower: fielderName(m[1]), Assist: fielderName(m[2])}
@@ -74,18 +74,27 @@ func ParseDismissal(s string) Dismissal {
 		return Dismissal{Kind: RunOut, Thrower: fielderName(m[1]), Direct: true}
 	}
 	if m := reLBW.FindStringSubmatch(s); m != nil {
-		return Dismissal{Kind: LBW, Bowler: strings.TrimSpace(m[1])}
+		return Dismissal{Kind: LBW, Bowler: cleanName(m[1])}
 	}
 	if m := reBowled.FindStringSubmatch(s); m != nil {
-		return Dismissal{Kind: Bowled, Bowler: strings.TrimSpace(m[1])}
+		return Dismissal{Kind: Bowled, Bowler: cleanName(m[1])}
 	}
 	return Dismissal{Kind: Other}
 }
 
-// fielderName trims a name and drops substitutes ("sub (Name)", "sub"), who
+var reMarker = regexp.MustCompile(`(?i)\s*\((?:wk|c)\)`)
+
+// cleanName trims a name and strips the dagger, asterisk, (wk) and (c) markers.
+func cleanName(s string) string {
+	s = strings.NewReplacer("\u2020", "", "*", "").Replace(s)
+	s = reMarker.ReplaceAllString(s, "")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// fielderName cleans a name and drops substitutes ("sub (Name)", "sub"), who
 // are not part of the squad and earn nothing.
 func fielderName(s string) string {
-	s = strings.TrimSpace(s)
+	s = cleanName(s)
 	l := strings.ToLower(s)
 	if l == "sub" || strings.HasPrefix(l, "sub (") || strings.HasPrefix(l, "sub(") || strings.HasSuffix(l, "(sub)") {
 		return ""

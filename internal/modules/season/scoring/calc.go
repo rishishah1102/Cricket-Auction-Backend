@@ -194,6 +194,7 @@ func ComputeWithNotes(sc cricbuzz.Scorecard) ([]Result, []Ambiguity) {
 	// Fielding: the fielders belong to the team that was not batting. A name
 	// that fits several players is credited to nobody and reported.
 	catches := make(map[int]int)
+	foff := 0
 	for i, in := range sc.Innings {
 		other := otherTeam(sc.Innings, i)
 		for j, d := range dis[i] {
@@ -212,9 +213,17 @@ func ComputeWithNotes(sc cricbuzz.Scorecard) ([]Result, []Ambiguity) {
 				return r
 			}
 			switch d.Kind {
-			case Caught, CaughtAndBowled:
+			case Caught:
 				if r := field(d.Fielder, 8, "Catch (+8)"); r != nil {
 					catches[c.idx[strings.ToLower(r.Name)]]++
+				}
+			case CaughtAndBowled:
+				// The catcher is the bowler of this dismissal; an ambiguous
+				// bowler was already reported once.
+				if bi := who[foff+j]; bi >= 0 {
+					if r := field(in.Bowlers[bi].Name, 8, "Catch (+8)"); r != nil {
+						catches[c.idx[strings.ToLower(r.Name)]]++
+					}
 				}
 			case Stumped:
 				field(d.Fielder, 12, "Stumping (+12)")
@@ -227,6 +236,7 @@ func ComputeWithNotes(sc cricbuzz.Scorecard) ([]Result, []Ambiguity) {
 				field(d.Assist, 6, "Run out assist (+6)")
 			}
 		}
+		foff += len(dis[i])
 	}
 	for i := range c.res {
 		if n := catches[i]; n >= 3 {
@@ -252,7 +262,8 @@ func teamOf(in cricbuzz.Innings) string {
 	return in.BatTeam
 }
 
-// otherTeam is the batting team of the first other innings with a different
+// otherTeam (a single-innings scorecard has no second team, and Scorecard
+// carries no match teams, so it returns "") is the batting team of the first other innings with a different
 // team: the side that bowled and fielded in innings i.
 func otherTeam(all []cricbuzz.Innings, i int) string {
 	t := teamOf(all[i])
@@ -369,11 +380,17 @@ func calcBowling(b cricbuzz.Bowler, bi int, dis []Dismissal, who []int) (int, []
 		pts += n
 		det = append(det, fmt.Sprintf("%d maiden(s) (+%d)", b.Maidens, n))
 	}
-	if overs, _ := strconv.ParseFloat(b.Overs, 64); overs >= 2.0 {
-		eco, _ := strconv.ParseFloat(b.Economy, 64)
-		if n := economyBonus(eco); n != 0 {
+	// Economy needs at least 2 overs (12 balls). "3.4" is 3 overs and 4 balls.
+	if balls := oversToBalls(b.Overs); balls >= 12 {
+		if eco, err := strconv.ParseFloat(strings.TrimSpace(b.Economy), 64); err == nil {
+			if n := economyBonus(eco); n != 0 {
+				pts += n
+				det = append(det, fmt.Sprintf("Economy %.1f (%+d)", eco, n))
+			}
+		} else if n := economyBonusRat(b.Runs*6, balls); n != 0 {
+			// Economy missing upstream: derive it from runs and balls.
 			pts += n
-			det = append(det, fmt.Sprintf("Economy %.1f (%+d)", eco, n))
+			det = append(det, fmt.Sprintf("Economy %.1f (%+d)", float64(b.Runs*6)/float64(balls), n))
 		}
 	}
 	return pts, det
@@ -393,6 +410,44 @@ func economyBonus(eco float64) int {
 	case eco <= 11:
 		return 0
 	case eco <= 12:
+		return -4
+	}
+	return -6
+}
+
+// oversToBalls converts an overs string ("3.4" is 22 balls); -1 if unusable.
+func oversToBalls(s string) int {
+	s = strings.TrimSpace(s)
+	whole, frac, _ := strings.Cut(s, ".")
+	w, err := strconv.Atoi(whole)
+	if err != nil || w < 0 {
+		return -1
+	}
+	f := 0
+	if frac != "" {
+		f, err = strconv.Atoi(frac)
+		if err != nil || len(frac) != 1 || f > 5 {
+			return -1
+		}
+	}
+	return w*6 + f
+}
+
+// economyBonusRat is economyBonus for the exact rate num/den (den > 0), so
+// band edges are decided in integers.
+func economyBonusRat(num, den int) int {
+	switch {
+	case num < 5*den:
+		return 22
+	case num < 6*den:
+		return 16
+	case num <= 7*den:
+		return 10
+	case num < 10*den:
+		return 7
+	case num <= 11*den:
+		return 0
+	case num <= 12*den:
 		return -4
 	}
 	return -6
