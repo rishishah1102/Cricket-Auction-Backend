@@ -1,0 +1,67 @@
+// Package money holds the auction currency type. All amounts are in crore and
+// stored as an integer count of hundredths of a crore, so no float is ever used.
+package money
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+)
+
+// Cr is an amount in hundredths of a crore: 125 is 1.25 Cr.
+type Cr int64
+
+// ErrFormat is returned for text that is not a non-negative crore amount with at most 2 decimals.
+var ErrFormat = errors.New("must be in crore with at most 2 decimals")
+
+var crPattern = regexp.MustCompile(`^([0-9]{1,12})(?:\.([0-9]{1,2}))?$`)
+
+// ParseCr parses decimal crore text such as "1.5", "1.50" or "2".
+func ParseCr(s string) (Cr, error) {
+	m := crPattern.FindStringSubmatch(s)
+	if m == nil {
+		return 0, ErrFormat
+	}
+	whole, err := strconv.ParseInt(m[1], 10, 64)
+	if err != nil {
+		return 0, ErrFormat
+	}
+	frac := m[2]
+	for len(frac) < 2 {
+		frac += "0"
+	}
+	hundredths, _ := strconv.ParseInt(frac, 10, 64)
+	return Cr(whole*100 + hundredths), nil
+}
+
+func (c Cr) plain() string {
+	v := int64(c)
+	sign := ""
+	if v < 0 {
+		sign = "-"
+		v = -v
+	}
+	return fmt.Sprintf("%s%d.%02d", sign, v/100, v%100)
+}
+
+// MarshalJSON writes the amount as a JSON number with exactly 2 decimals.
+func (c Cr) MarshalJSON() ([]byte, error) { return []byte(c.plain()), nil }
+
+// UnmarshalJSON reads a JSON number exactly (no float round trip).
+func (c *Cr) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if string(b) == "null" {
+		return nil
+	}
+	v, err := ParseCr(string(b))
+	if err != nil {
+		return err
+	}
+	*c = v
+	return nil
+}
+
+// Format renders the amount for display, e.g. "₹1.25 Cr".
+func Format(c Cr) string { return "₹" + c.plain() + " Cr" }
