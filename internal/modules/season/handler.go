@@ -27,9 +27,14 @@ func (h *handler) mapErr(ctx context.Context, err error) error {
 	case errors.Is(err, cricbuzz.ErrNotConfigured):
 		return apperr.New(http.StatusServiceUnavailable, apperr.NotConfigured,
 			"Cricbuzz is not set up on this server. You can still enter points by hand.").WithCause(err)
+	case errors.Is(err, cricbuzz.ErrMeter):
+		return apperr.Internal(err)
 	case errors.Is(err, cricbuzz.ErrQuota):
 		msg := "Cricbuzz monthly limit reached. You can still enter points by hand."
-		if u, uerr := h.meter.Usage(ctx); uerr == nil {
+		if u, uerr := h.meter.Usage(ctx); uerr == nil && u.Exhausted {
+			msg = fmt.Sprintf("Cricbuzz has used up its allowance for this month. It resets on %s. You can still enter points by hand.",
+				u.ResetsAt.Format("2 Jan"))
+		} else if uerr == nil {
 			msg = fmt.Sprintf("Cricbuzz monthly limit reached (%d/%d). It resets on %s. You can still enter points by hand.",
 				u.Calls, u.Quota, u.ResetsAt.Format("2 Jan"))
 		}

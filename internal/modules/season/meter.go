@@ -40,7 +40,7 @@ func monthKey(now time.Time, fixture bool) string {
 
 // Reserve takes one unit atomically. It fails with cricbuzz.ErrQuota once the
 // month is full or marked exhausted by the upstream.
-func (m *Meter) Reserve(ctx context.Context, fixtureMode bool) error {
+func (m *Meter) Reserve(ctx context.Context, fixtureMode bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	now := mongox.Now()
@@ -55,21 +55,26 @@ func (m *Meter) Reserve(ctx context.Context, fixtureMode bool) error {
 		{Key: "$set", Value: bson.D{{Key: "lastCallAt", Value: now}, {Key: "updatedAt", Value: now}}},
 		{Key: "$setOnInsert", Value: bson.D{{Key: "exhausted", Value: false}, {Key: "createdAt", Value: now}}},
 	}
-	err := m.coll.FindOneAndUpdate(ctx, filter, update,
-		options.FindOneAndUpdate().SetUpsert(true).SetProjection(bson.D{{Key: "_id", Value: 1}})).Err()
-	switch {
-	case err == nil, errors.Is(err, mongo.ErrNoDocuments): // upserted: no document existed before
-		return nil
-	case mongox.IsDuplicateKey(err):
-		return cricbuzz.ErrQuota
-	default:
-		return err
+	opts := options.FindOneAndUpdate().SetUpsert(true).SetProjection(bson.D{{Key: "_id", Value: 1}})
+	// The first call of a month upserts; two racing first calls make one of
+	// them hit a duplicate key, so a duplicate is retried once before it
+	// counts as a full month.
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		err = m.coll.FindOneAndUpdate(ctx, filter, update, opts).Err()
+		if err == nil || errors.Is(err, mongo.ErrNoDocuments) { // upserted: no document existed before
+			return id, nil
+		}
+		if !mongox.IsDuplicateKey(err) {
+			return "", err
+		}
 	}
+	return "", cricbuzz.ErrQuota
 }
 
 // Observe records the upstream's remaining count and, when exhausted, marks
 // the month closed. Failures are logged; the request already happened.
-func (m *Meter) Observe(ctx context.Context, fixtureMode bool, upstreamRemaining int, exhausted bool) {
+func (m *Meter) Observe(ctx context.Context, fixtureMode bool, period string, upstreamRemaining int, exhausted bool) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), opTimeout)
 	defer cancel()
 	now := mongox.Now()
@@ -80,7 +85,7 @@ func (m *Meter) Observe(ctx context.Context, fixtureMode bool, upstreamRemaining
 	if exhausted {
 		set = append(set, bson.E{Key: "exhausted", Value: true}, bson.E{Key: "exhaustedAt", Value: now})
 	}
-	_, err := m.coll.UpdateOne(ctx, bson.D{{Key: "_id", Value: monthKey(now, fixtureMode)}},
+	_, err := m.coll.UpdateOne(ctx, bson.D{{Key: "_id", Value: period}},
 		bson.D{{Key: "$set", Value: set}})
 	if err != nil {
 		logx.From(ctx).Warn("cricbuzz meter observe", zap.Error(err))

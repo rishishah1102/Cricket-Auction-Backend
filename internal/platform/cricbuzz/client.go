@@ -26,15 +26,18 @@ const (
 var (
 	ErrNotConfigured = errors.New("cricbuzz is not configured")
 	ErrQuota         = errors.New("cricbuzz monthly quota reached")
+	// ErrMeter wraps a failure of the usage meter itself (a database problem, not an upstream one).
+	ErrMeter = errors.New("cricbuzz usage meter failed")
 )
 
 // Meter counts requests against the monthly quota. It is declared here, by
 // its consumer, and implemented by the season module.
 type Meter interface {
-	// Reserve takes one unit before a request; it returns ErrQuota when none is left.
-	Reserve(ctx context.Context, fixtureMode bool) error
-	// Observe records what the upstream reported after a request.
-	Observe(ctx context.Context, fixtureMode bool, upstreamRemaining int, exhausted bool)
+	// Reserve takes one unit before a request and returns the usage period it
+	// counted in; it returns ErrQuota when none is left.
+	Reserve(ctx context.Context, fixtureMode bool) (period string, err error)
+	// Observe records what the upstream reported after a request, in the period Reserve returned.
+	Observe(ctx context.Context, fixtureMode bool, period string, upstreamRemaining int, exhausted bool)
 }
 
 // Options configures a Client.
@@ -58,7 +61,9 @@ func New(o Options, m Meter, log *zap.Logger) *Client {
 	if o.APIHost == "" {
 		o.APIHost = defaultHost
 	}
-	return &Client{o: o, m: m, log: log, http: &http.Client{Timeout: requestTimeout}}
+	// Never follow redirects: the key header would be forwarded to another host.
+	hc := &http.Client{Timeout: requestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &Client{o: o, m: m, log: log, http: hc}
 }
 
 // Enabled reports whether a key or a fixture directory is set.
@@ -94,11 +99,12 @@ func (c *Client) fetch(ctx context.Context, path, logPath, fixture, what string)
 		return nil, ErrNotConfigured
 	}
 	fixtureMode := c.FixtureMode()
-	if err := c.m.Reserve(ctx, fixtureMode); err != nil {
+	period, err := c.m.Reserve(ctx, fixtureMode)
+	if err != nil {
 		if errors.Is(err, ErrQuota) {
 			return nil, fmt.Errorf("cricbuzz %s: %w", logPath, ErrQuota)
 		}
-		return nil, fmt.Errorf("cricbuzz reserve: %w", err)
+		return nil, fmt.Errorf("%w: %v", ErrMeter, err)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -108,10 +114,9 @@ func (c *Client) fetch(ctx context.Context, path, logPath, fixture, what string)
 		body      []byte
 		status    int
 		remaining = -1
-		err       error
 	)
 	if fixtureMode {
-		body, status, err = c.readFixture(ctx, fixture, what)
+		body, status, remaining, err = c.readFixture(ctx, fixture, what)
 	} else {
 		body, status, remaining, err = c.request(ctx, path)
 	}
@@ -123,12 +128,14 @@ func (c *Client) fetch(ctx context.Context, path, logPath, fixture, what string)
 	}
 	log.Info("cricbuzz call")
 
-	if status == http.StatusTooManyRequests || remaining == 0 {
-		c.m.Observe(ctx, fixtureMode, remaining, true)
+	if status == http.StatusTooManyRequests {
+		c.m.Observe(ctx, fixtureMode, period, remaining, true)
 		return nil, fmt.Errorf("cricbuzz %s: %w", logPath, ErrQuota)
 	}
+	// A 200 with nothing remaining is still a good response: keep the body,
+	// mark the month exhausted so the next Reserve is refused.
 	if remaining >= 0 {
-		c.m.Observe(ctx, fixtureMode, remaining, false)
+		c.m.Observe(ctx, fixtureMode, period, remaining, remaining == 0)
 	}
 	if status != http.StatusOK {
 		return nil, fmt.Errorf("cricbuzz %s: upstream status %d", logPath, status)

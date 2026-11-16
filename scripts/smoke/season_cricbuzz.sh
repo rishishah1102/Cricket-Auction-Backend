@@ -95,6 +95,7 @@ touch "$CB_DIR/recent.429"
 server_start CRICBUZZ_FIXTURE_DIR="$CB_DIR" CRICBUZZ_MONTHLY_QUOTA=200
 req GET "/auctions/$AID/cricbuzz/matches?refresh=true" "" "$TA"
 expect 503 .error.code QUOTA_EXHAUSTED
+expect 503 '.error.message | test("used up its allowance") and (test("[0-9]+/[0-9]+") | not)' true
 req GET "/auctions/$AID/cricbuzz/usage" "" "$TA"
 expect 200 .data.exhausted true
 rm -f "$CB_DIR/recent.429"
@@ -102,6 +103,21 @@ CALLS_BEFORE="$(grep -c 'cricbuzz call' "$SERVER_LOG")"
 req GET "/auctions/$AID/cricbuzz/matches?refresh=true" "" "$TA"
 expect 503 .error.code QUOTA_EXHAUSTED
 [[ "$(grep -c 'cricbuzz call' "$SERVER_LOG")" == "$CALLS_BEFORE" ]]; check "no 'cricbuzz call' line after the marker was removed" $?
+
+echo "== a 200 with nothing remaining keeps the body and closes the month"
+server_stop
+dbtool del cricbuzz_usage "fixture:$MONTH"
+touch "$CB_DIR/recent.remaining0"
+server_start CRICBUZZ_FIXTURE_DIR="$CB_DIR" CRICBUZZ_MONTHLY_QUOTA=200
+req GET "/auctions/$AID/cricbuzz/matches?refresh=true" "" "$TA"
+expect 200 .data.cached false
+expect 200 "[.data.matches[].id] | contains([$M1, $M2])" true
+req GET "/auctions/$AID/cricbuzz/usage" "" "$TA"
+expect 200 .data.exhausted true
+expect 200 .data.upstreamRemaining 0
+req GET "/auctions/$AID/cricbuzz/matches?refresh=true" "" "$TA"
+expect 503 .error.code QUOTA_EXHAUSTED
+rm -f "$CB_DIR/recent.remaining0"
 
 echo "== a recent.500 marker is an upstream error (needs a fresh month counter)"
 server_stop

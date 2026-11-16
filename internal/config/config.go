@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -83,6 +84,8 @@ type Config struct {
 	LiveRoomIdle time.Duration
 }
 
+var hostRe = regexp.MustCompile(`^[A-Za-z0-9.-]+$`)
+
 // IsDev reports whether the server runs in development mode.
 func (c Config) IsDev() bool { return c.Env == envDevelopment }
 
@@ -125,12 +128,12 @@ func Load(getenv func(string) string) (Config, error) {
 		},
 	}
 
-	if q, err := strconv.Atoi(get("CRICBUZZ_MONTHLY_QUOTA", "200")); err != nil || q < 1 || q > 100000 {
+	if q, err := strconv.Atoi(get("CRICBUZZ_MONTHLY_QUOTA", "90")); err != nil || q < 1 || q > 100000 {
 		bad("CRICBUZZ_MONTHLY_QUOTA must be a number from 1 to 100000")
 	} else {
 		cfg.Cricbuzz.MonthlyQuota = q
 	}
-	if strings.ContainsAny(cfg.Cricbuzz.APIHost, "/:@ ") {
+	if !hostRe.MatchString(cfg.Cricbuzz.APIHost) {
 		bad("CRICBUZZ_API_HOST must be a bare host name")
 	}
 	if cfg.Cricbuzz.FixtureDir != "" && cfg.Env != envDevelopment {

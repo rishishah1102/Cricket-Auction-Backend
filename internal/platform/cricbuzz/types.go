@@ -30,41 +30,42 @@ type Match struct {
 
 // Scorecard is the part of a match scorecard the season points need.
 type Scorecard struct {
-	Complete bool      `json:"complete"`
-	Status   string    `json:"status"`
-	Innings  []Innings `json:"innings"`
+	Complete bool      `json:"complete" bson:"complete"`
+	Status   string    `json:"status" bson:"status"`
+	Innings  []Innings `json:"innings" bson:"innings"`
 }
 
 // Innings is one innings.
 type Innings struct {
-	ID           int      `json:"id"`
-	BatTeam      string   `json:"batTeam"`
-	BatTeamShort string   `json:"batTeamShort"`
-	Batters      []Batter `json:"batters"`
-	Bowlers      []Bowler `json:"bowlers"`
+	ID           int      `json:"id" bson:"id"`
+	BatTeam      string   `json:"batTeam" bson:"batTeam"`
+	BatTeamShort string   `json:"batTeamShort" bson:"batTeamShort"`
+	Batters      []Batter `json:"batters" bson:"batters"`
+	Bowlers      []Bowler `json:"bowlers" bson:"bowlers"`
 }
 
 // Batter is one batting line.
 type Batter struct {
-	ID      int    `json:"id"`
-	Name    string `json:"name"`
-	OutDesc string `json:"outDesc"`
-	Runs    int    `json:"runs"`
-	Balls   int    `json:"balls"`
-	Fours   int    `json:"fours"`
-	Sixes   int    `json:"sixes"`
-	Keeper  bool   `json:"keeper"`
+	ID      int    `json:"id" bson:"id"`
+	Name    string `json:"name" bson:"name"`
+	OutDesc string `json:"outDesc" bson:"outDesc"`
+	Runs    int    `json:"runs" bson:"runs"`
+	Balls   int    `json:"balls" bson:"balls"`
+	Fours   int    `json:"fours" bson:"fours"`
+	Sixes   int    `json:"sixes" bson:"sixes"`
+	Keeper  bool   `json:"keeper" bson:"keeper"`
 }
 
 // Bowler is one bowling line.
 type Bowler struct {
-	ID      int    `json:"id"`
-	Name    string `json:"name"`
-	Overs   string `json:"overs"`
-	Economy string `json:"economy"`
-	Maidens int    `json:"maidens"`
-	Wickets int    `json:"wickets"`
-	Runs    int    `json:"runs"`
+	ID      int    `json:"id" bson:"id"`
+	Name    string `json:"name" bson:"name"`
+	Overs   string `json:"overs" bson:"overs"`
+	Economy string `json:"economy" bson:"economy"`
+	Maidens int    `json:"maidens" bson:"maidens"`
+	Wickets int    `json:"wickets" bson:"wickets"`
+	Runs    int    `json:"runs" bson:"runs"`
+	Dots    int    `json:"dots" bson:"dots"`
 }
 
 // Upstream wire types. Their JSON tags follow the recorded fixtures.
@@ -122,6 +123,7 @@ type scorecardResp struct {
 			Maidens int    `json:"maidens"`
 			Wickets int    `json:"wickets"`
 			Runs    int    `json:"runs"`
+			Dots    int    `json:"dots"`
 		} `json:"bowler"`
 	} `json:"scorecard"`
 }
