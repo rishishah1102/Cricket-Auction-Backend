@@ -77,9 +77,47 @@ func (c *computer) appear(r *Result) {
 	}
 }
 
+// Ambiguity marks an outdec name that fits more than one player on the
+// scorecard (for example "b Sharma" with two Sharmas bowling). Nobody is
+// credited for it; the caller can surface it so an admin can fix points.
+type Ambiguity struct {
+	Role   string `json:"role"` // "bowler" or "fielder"
+	Name   string `json:"name"` // as written in the outdec
+	Outdec string `json:"outdec"`
+}
+
 // Compute returns the fantasy points of every player in the scorecard, in
 // order of first appearance.
 func Compute(sc cricbuzz.Scorecard) []Result {
+	res, _ := ComputeWithNotes(sc)
+	return res
+}
+
+// resolveBowler finds the bowling line a dismissal belongs to: an exact
+// case-insensitive full name first, else the single line whose last word
+// matches. It returns -1 for none and amb=true when several lines match.
+func resolveBowler(bowlers []cricbuzz.Bowler, name string) (idx int, amb bool) {
+	for j, b := range bowlers {
+		if strings.EqualFold(strings.TrimSpace(b.Name), name) {
+			return j, false
+		}
+	}
+	idx = -1
+	for j, b := range bowlers {
+		if namesMatch(name, b.Name) {
+			if idx >= 0 {
+				return -1, true
+			}
+			idx = j
+		}
+	}
+	return idx, false
+}
+
+// ComputeWithNotes is Compute plus the ambiguous outdec names (nil when
+// there are none).
+func ComputeWithNotes(sc cricbuzz.Scorecard) ([]Result, []Ambiguity) {
+	var notes []Ambiguity
 	// Parse every outdec exactly once.
 	nBat, nBowl := 0, 0
 	for _, in := range sc.Innings {
@@ -103,6 +141,23 @@ func Compute(sc cricbuzz.Scorecard) []Result {
 	}
 	aliases := buildAliases(batNames, bowlNames, allDis)
 
+	// Which bowling line took each wicket (flat, aligned with the batters).
+	who := make([]int, 0, nBat)
+	for i, in := range sc.Innings {
+		for j, b := range in.Batters {
+			d := dis[i][j]
+			idx := -1
+			if d.Bowler != "" && d.Kind != RunOut {
+				var amb bool
+				if idx, amb = resolveBowler(in.Bowlers, d.Bowler); amb {
+					notes = append(notes, Ambiguity{"bowler", d.Bowler, b.OutDesc})
+				}
+			}
+			who = append(who, idx)
+		}
+	}
+	off := 0
+
 	c := &computer{res: make([]Result, 0, nBat+nBowl), idx: make(map[string]int, nBat+nBowl)}
 	seen := make(map[seenKey]struct{}, nBat)
 
@@ -111,7 +166,7 @@ func Compute(sc cricbuzz.Scorecard) []Result {
 		other := otherTeam(sc.Innings, i)
 
 		for j, b := range in.Batters {
-			name := aliases.resolve(b.Name)
+			name, _ := aliases.resolve(b.Name)
 			k := seenKey{strings.ToLower(name), team}
 			if _, dup := seen[k]; dup {
 				continue
@@ -125,54 +180,51 @@ func Compute(sc cricbuzz.Scorecard) []Result {
 			c.appear(r)
 		}
 
-		for _, b := range in.Bowlers {
-			name := aliases.resolve(b.Name)
+		for bi, b := range in.Bowlers {
+			name, _ := aliases.resolve(b.Name)
 			r := c.get(name, b.ID, other)
-			pts, details := calcBowling(b, dis[i])
+			pts, details := calcBowling(b, bi, dis[i], who[off:off+len(dis[i])])
 			r.Breakdown.Bowling += pts
 			r.Breakdown.Details = append(r.Breakdown.Details, details...)
 			c.appear(r)
 		}
+		off += len(dis[i])
 	}
 
-	// Fielding: the fielders belong to the team that was not batting.
+	// Fielding: the fielders belong to the team that was not batting. A name
+	// that fits several players is credited to nobody and reported.
 	catches := make(map[int]int)
-	for i := range sc.Innings {
+	for i, in := range sc.Innings {
 		other := otherTeam(sc.Innings, i)
-		for _, d := range dis[i] {
+		for j, d := range dis[i] {
+			field := func(name string, pts int, detail string) *Result {
+				if name == "" {
+					return nil
+				}
+				canon, ok := aliases.resolve(name)
+				if !ok {
+					notes = append(notes, Ambiguity{"fielder", name, in.Batters[j].OutDesc})
+					return nil
+				}
+				r := c.get(canon, 0, other)
+				r.Breakdown.Fielding += pts
+				r.Breakdown.Details = append(r.Breakdown.Details, detail)
+				return r
+			}
 			switch d.Kind {
 			case Caught, CaughtAndBowled:
-				if d.Fielder != "" {
-					r := c.get(aliases.resolve(d.Fielder), 0, other)
-					r.Breakdown.Fielding += 8
-					r.Breakdown.Details = append(r.Breakdown.Details, "Catch (+8)")
+				if r := field(d.Fielder, 8, "Catch (+8)"); r != nil {
 					catches[c.idx[strings.ToLower(r.Name)]]++
 				}
 			case Stumped:
-				if d.Fielder != "" {
-					r := c.get(aliases.resolve(d.Fielder), 0, other)
-					r.Breakdown.Fielding += 12
-					r.Breakdown.Details = append(r.Breakdown.Details, "Stumping (+12)")
-				}
+				field(d.Fielder, 12, "Stumping (+12)")
 			case RunOut:
 				if d.Direct {
-					if d.Thrower != "" {
-						r := c.get(aliases.resolve(d.Thrower), 0, other)
-						r.Breakdown.Fielding += 12
-						r.Breakdown.Details = append(r.Breakdown.Details, "Run out direct hit (+12)")
-					}
+					field(d.Thrower, 12, "Run out direct hit (+12)")
 					continue
 				}
-				if d.Thrower != "" {
-					r := c.get(aliases.resolve(d.Thrower), 0, other)
-					r.Breakdown.Fielding += 6
-					r.Breakdown.Details = append(r.Breakdown.Details, "Run out throw (+6)")
-				}
-				if d.Assist != "" {
-					r := c.get(aliases.resolve(d.Assist), 0, other)
-					r.Breakdown.Fielding += 6
-					r.Breakdown.Details = append(r.Breakdown.Details, "Run out assist (+6)")
-				}
+				field(d.Thrower, 6, "Run out throw (+6)")
+				field(d.Assist, 6, "Run out assist (+6)")
 			}
 		}
 	}
@@ -190,7 +242,7 @@ func Compute(sc cricbuzz.Scorecard) []Result {
 		}
 		r.Points = r.Breakdown.Batting + r.Breakdown.Bowling + r.Breakdown.Fielding + r.Breakdown.Bonus
 	}
-	return c.res
+	return c.res, notes
 }
 
 func teamOf(in cricbuzz.Innings) string {
@@ -278,12 +330,12 @@ func strikeRateBonus(sr float64) int {
 	return -6
 }
 
-func calcBowling(b cricbuzz.Bowler, dis []Dismissal) (int, []string) {
+func calcBowling(b cricbuzz.Bowler, bi int, dis []Dismissal, who []int) (int, []string) {
 	pts := 0
 	var det []string
 	wickets, lbwBowled := 0, 0
-	for _, d := range dis {
-		if d.Bowler == "" || d.Kind == RunOut || !namesMatch(d.Bowler, b.Name) {
+	for k, d := range dis {
+		if who[k] != bi {
 			continue
 		}
 		wickets++

@@ -2,7 +2,7 @@
 
 // scorecalc runs the scoring engine over a recorded scorecard.
 //
-//	go run scripts/smoke/scorecalc/main.go FILE.json [EXPECTED.json]
+//	go run scripts/smoke/scorecalc/main.go FILE.json [EXPECTED.json [AMBIGUITIES.json]]
 //
 // It prints "name team points batting bowling fielding bonus" per player. With
 // EXPECTED it compares each player and exits 1 on any difference.
@@ -36,7 +36,7 @@ func fatal(format string, a ...any) {
 }
 
 func main() {
-	if len(os.Args) < 2 || len(os.Args) > 3 {
+	if len(os.Args) < 2 || len(os.Args) > 4 {
 		fatal("usage: scorecalc FILE.json [EXPECTED.json]")
 	}
 	body, err := os.ReadFile(os.Args[1])
@@ -47,11 +47,14 @@ func main() {
 	if err != nil {
 		fatal("decode: %v", err)
 	}
-	res := scoring.Compute(sc)
+	res, notes := scoring.ComputeWithNotes(sc)
 	if len(os.Args) == 2 {
 		for _, r := range res {
 			b := r.Breakdown
 			fmt.Printf("%s %s %d %d %d %d %d\n", strings.ReplaceAll(r.Name, " ", "_"), r.TeamShort, r.Points, b.Batting, b.Bowling, b.Fielding, b.Bonus)
+		}
+		for _, n := range notes {
+			fmt.Printf("ambiguous %s %q in %q\n", n.Role, n.Name, n.Outdec)
 		}
 		return
 	}
@@ -93,6 +96,29 @@ func main() {
 			fmt.Printf("FAIL %s: not in expected\n", r.Name)
 			fails++
 		}
+	}
+	if len(os.Args) == 4 {
+		var wantAmb []scoring.Ambiguity
+		raw, err := os.ReadFile(os.Args[3])
+		if err == nil {
+			err = json.Unmarshal(raw, &wantAmb)
+		}
+		if err != nil {
+			fatal("ambiguities: %v", err)
+		}
+		if len(wantAmb) != len(notes) {
+			fmt.Printf("FAIL ambiguities: want %d got %d\n", len(wantAmb), len(notes))
+			fails++
+		} else {
+			for i := range wantAmb {
+				if wantAmb[i] != notes[i] {
+					fmt.Printf("FAIL ambiguity %d: want %+v got %+v\n", i, wantAmb[i], notes[i])
+					fails++
+				}
+			}
+		}
+	} else if len(notes) > 0 {
+		fmt.Printf("note: %d ambiguous names (pass AMBIGUITIES.json to check)\n", len(notes))
 	}
 	if fails > 0 {
 		os.Exit(1)

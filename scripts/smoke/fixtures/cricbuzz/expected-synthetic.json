@@ -183,11 +183,61 @@
   {
     "name": "Pat Gill",
     "team": "ALP",
-    "points": 8,
+    "points": 16,
     "batting": 0,
     "bowling": 0,
-    "fielding": 8,
+    "fielding": 16,
     "bonus": 0,
-    "_note": "fielded only (never batted or bowled): catch +8, no appearance bonus"
+    "_note": "fielded only (never batted or bowled): 2 catches 16 (Black, Ives), no appearance bonus, no 3-catch bonus"
+  },
+  {
+    "name": "Gus Hale",
+    "team": "BET",
+    "points": 10,
+    "batting": 6,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "6 off 5 =6; +4 =10"
+  },
+  {
+    "name": "Hugh Ives",
+    "team": "BET",
+    "points": 8,
+    "batting": 4,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "4 off 3 =4; +4 =8; 'b Sharma' is ambiguous (Rohit/Ishant) so no bowler is credited"
+  },
+  {
+    "name": "Ivan Jones",
+    "team": "BET",
+    "points": 6,
+    "batting": 2,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "2 off 2 =2; +4 =6; 'c Sharma' ambiguous fielder so no catch"
+  },
+  {
+    "name": "Ishant Sharma",
+    "team": "ALP",
+    "points": 79,
+    "batting": 0,
+    "bowling": 75,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "2 wkts (b Ishant Sharma exact, c Sharma b Ishant Sharma exact) 60 +1 bowled 8 +eco 9.00 (2 ov, >7,<10) +7 =75; +4 =79"
+  },
+  {
+    "name": "Rohit Sharma",
+    "team": "ALP",
+    "points": 4,
+    "batting": 0,
+    "bowling": 0,
+    "fielding": 0,
+    "bonus": 4,
+    "_note": "no wickets (ambiguous 'b Sharma' credited to nobody); 1 over so no eco; +4 =4"
   }
 ]

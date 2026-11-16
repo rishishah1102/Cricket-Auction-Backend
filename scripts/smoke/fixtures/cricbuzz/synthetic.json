@@ -215,6 +215,36 @@
           "fours": 0,
           "sixes": 0,
           "iskeeper": false
+        },
+        {
+          "id": 30,
+          "name": "Gus Hale",
+          "outdec": "b Ishant Sharma",
+          "runs": 6,
+          "balls": 5,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 31,
+          "name": "Hugh Ives",
+          "outdec": "c Pat Gill b Sharma",
+          "runs": 4,
+          "balls": 3,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
+        },
+        {
+          "id": 32,
+          "name": "Ivan Jones",
+          "outdec": "c Sharma b Ishant Sharma",
+          "runs": 2,
+          "balls": 2,
+          "fours": 0,
+          "sixes": 0,
+          "iskeeper": false
         }
       ],
       "bowler": [
@@ -236,6 +266,26 @@
           "maidens": 0,
           "wickets": 2,
           "runs": 29,
+          "dots": 0
+        },
+        {
+          "id": 33,
+          "name": "Rohit Sharma",
+          "overs": "1",
+          "economy": "6.00",
+          "maidens": 0,
+          "wickets": 0,
+          "runs": 6,
+          "dots": 0
+        },
+        {
+          "id": 34,
+          "name": "Ishant Sharma",
+          "overs": "2",
+          "economy": "9.00",
+          "maidens": 0,
+          "wickets": 2,
+          "runs": 18,
           "dots": 0
         }
       ]

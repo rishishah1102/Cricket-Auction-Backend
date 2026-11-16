@@ -3,22 +3,23 @@ package scoring
 import "strings"
 
 // aliasMap maps lowercased name variants to the canonical scorecard name.
+// An empty value marks a name that fits several players (ambiguous).
 type aliasMap map[string]string
 
 // buildAliases makes batter and bowler names canonical. A name used in an
-// outdec with no exact (case-insensitive) match maps to the first canonical
-// name with the same last word, when that word is longer than 2 characters.
+// outdec with no exact (case-insensitive) match maps to the canonical name
+// with the same last word (longer than 2 characters) when exactly one
+// canonical name has it; with several it is ambiguous and maps to nobody.
 func buildAliases(batNames, bowlNames []string, dismissals []Dismissal) aliasMap {
 	a := make(aliasMap, len(batNames)+len(bowlNames)+len(dismissals))
 	canon := make([]string, 0, len(batNames)+len(bowlNames))
-	for _, n := range batNames {
-		canon = append(canon, n)
-		a[strings.ToLower(n)] = n
-	}
-	for _, n := range bowlNames {
-		if _, ok := a[strings.ToLower(n)]; !ok {
-			canon = append(canon, n)
-			a[strings.ToLower(n)] = n
+	for _, list := range [2][]string{batNames, bowlNames} {
+		for _, n := range list {
+			low := strings.ToLower(n)
+			if _, ok := a[low]; !ok {
+				canon = append(canon, n)
+				a[low] = n
+			}
 		}
 	}
 	add := func(name string) {
@@ -33,13 +34,23 @@ func buildAliases(batNames, bowlNames []string, dismissals []Dismissal) aliasMap
 		if len(last) <= 2 {
 			return
 		}
+		first, n := "", 0
 		for _, cn := range canon {
-			if strings.EqualFold(last, lastWord(strings.ToLower(cn))) {
-				a[low] = cn
-				return
+			if strings.EqualFold(last, lastWord(cn)) {
+				if n == 0 {
+					first = cn
+				}
+				n++
 			}
 		}
-		a[low] = name
+		switch {
+		case n == 1:
+			a[low] = first
+		case n > 1:
+			a[low] = ""
+		default:
+			a[low] = name
+		}
 	}
 	for _, d := range dismissals {
 		add(d.Fielder)
@@ -50,9 +61,14 @@ func buildAliases(batNames, bowlNames []string, dismissals []Dismissal) aliasMap
 	return a
 }
 
-func (a aliasMap) resolve(name string) string {
-	if c, ok := a[strings.ToLower(name)]; ok {
-		return c
+// resolve returns the canonical name; ok is false when the name is ambiguous.
+func (a aliasMap) resolve(name string) (canonical string, ok bool) {
+	c, found := a[strings.ToLower(name)]
+	if !found {
+		return name, true
 	}
-	return name
+	if c == "" {
+		return "", false
+	}
+	return c, true
 }
