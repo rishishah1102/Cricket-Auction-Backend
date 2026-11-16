@@ -258,6 +258,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 			restricted = true
 			if cur.Status == StatusSold {
 				fields["role"] = "cannot change while the player is sold"
+			} else if cur.Status == StatusOnBlock {
+				fields["role"] = "cannot change while the player is on the block"
 			}
 		}
 		add("role", newRole)
@@ -267,6 +269,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 			restricted = true
 			if cur.Status == StatusSold {
 				fields["overseas"] = "cannot change while the player is sold"
+			} else if cur.Status == StatusOnBlock {
+				fields["overseas"] = "cannot change while the player is on the block"
 			}
 		}
 		add("overseas", *patch.Overseas)
@@ -276,6 +280,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 			restricted = true
 			if cur.Status == StatusSold {
 				fields["basePrice"] = "cannot change while the player is sold"
+			} else if cur.Status == StatusOnBlock {
+				fields["basePrice"] = "cannot change while the player is on the block"
 			}
 		}
 		add("basePrice", *patch.BasePrice)
@@ -404,6 +410,40 @@ func (s *Service) ListByTeam(ctx context.Context, auctionID, teamID bson.ObjectI
 		out = append(out, sum)
 	}
 	return out, nil
+}
+
+// Queue lists the auction's players in a status by number, with only the
+// fields the live queue needs.
+func (s *Service) Queue(ctx context.Context, auctionID bson.ObjectID, status string) ([]QueueItem, error) {
+	out, err := s.repo.queue(ctx, auctionID, status)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return out, nil
+}
+
+// Transition moves a player to status to while its status is one of from, in
+// one guarded update. sale is stored when non-nil and cleared whenever to is
+// not sold. A mismatch returns 409 CONFLICT. It joins the caller's
+// transaction when ctx carries one.
+func (s *Service) Transition(ctx context.Context, auctionID, playerID bson.ObjectID, from []string, to string, sale *Sale) (Player, error) {
+	p, ok, err := s.repo.transition(ctx, auctionID, playerID, from, to, sale)
+	if err != nil {
+		return Player{}, apperr.Internal(err)
+	}
+	if !ok {
+		return Player{}, apperr.Conflict("Player is no longer available.")
+	}
+	return p, nil
+}
+
+// RequeueUnsold moves every unsold player back to upcoming (the unsold round).
+func (s *Service) RequeueUnsold(ctx context.Context, auctionID bson.ObjectID) (int64, error) {
+	n, err := s.repo.requeueUnsold(ctx, auctionID)
+	if err != nil {
+		return 0, apperr.Internal(err)
+	}
+	return n, nil
 }
 
 // CountOverseas counts the auction's overseas players (used by the live hub).

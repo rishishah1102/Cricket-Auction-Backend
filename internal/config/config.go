@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -55,6 +56,9 @@ type Config struct {
 	Cricbuzz CricbuzzConfig
 
 	CloudinaryHost string
+
+	// LiveRoomIdle is how long a live room with no clients stays in memory.
+	LiveRoomIdle time.Duration
 }
 
 // IsDev reports whether the server runs in development mode.
@@ -106,6 +110,12 @@ func Load(getenv func(string) string) (Config, error) {
 		bad("TRUST_PROXY_HOPS must be a number from 0 to 5")
 	} else {
 		cfg.ProxyHops = hops
+	}
+
+	if secs, err := strconv.Atoi(get("LIVE_ROOM_IDLE_SECONDS", "120")); err != nil || secs < 1 || secs > 3600 {
+		bad("LIVE_ROOM_IDLE_SECONDS must be a number from 1 to 3600")
+	} else {
+		cfg.LiveRoomIdle = time.Duration(secs) * time.Second
 	}
 
 	for _, o := range strings.Split(get("CORS_ORIGINS", ""), ",") {

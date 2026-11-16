@@ -93,6 +93,13 @@ type Patch struct {
 	Stats        *Stats
 }
 
+// QueueItem is the slice of a player the live queue needs.
+type QueueItem struct {
+	ID     bson.ObjectID `bson:"_id"`
+	Number int           `bson:"number"`
+	Set    string        `bson:"set"`
+}
+
 // Filter narrows a player listing. After is the last number of the previous page.
 type Filter struct {
 	Status string

@@ -34,6 +34,15 @@ const (
 	LastAdmin            = "LAST_ADMIN"
 	AlreadyExists        = "ALREADY_EXISTS"
 	MethodNotAllowedCode = "METHOD_NOT_ALLOWED"
+	AlreadyTop           = "ALREADY_TOP"
+	NotLive              = "NOT_LIVE"
+	AuctionPaused        = "AUCTION_PAUSED"
+	NoBids               = "NO_BIDS"
+	LotOpen              = "LOT_OPEN"
+	NoPlayers            = "NO_PLAYERS"
+	NotReady             = "NOT_READY"
+	MediaUnavailable     = "MEDIA_UNAVAILABLE"
+	Busy                 = "BUSY"
 )
 
 // Error is an API error. Cause is logged, never sent to the client.

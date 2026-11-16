@@ -290,6 +290,13 @@ func (s *Service) Delete(ctx context.Context, actorID, auctionID, teamID bson.Ob
 		if err != nil {
 			return err
 		}
+		a, err := s.auctions.Get(ctx, auctionID)
+		if err != nil {
+			return err
+		}
+		if a.Status == auction.StatusLive || a.Status == auction.StatusPaused {
+			return apperr.Conflict("Teams can't be deleted while the auction is live.")
+		}
 		name = t.Name
 		ok, err := s.repo.deleteEmpty(ctx, auctionID, teamID)
 		if err != nil {

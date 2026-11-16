@@ -387,6 +387,32 @@ func (s *Service) IncCounts(ctx context.Context, auctionID bson.ObjectID, deltas
 	return s.repo.incCounts(ctx, auctionID, inc)
 }
 
+// SetStatus moves the auction to status to, only while its status is one of
+// from. A mismatch returns 409 CONFLICT naming the current status. It joins
+// the caller's transaction when ctx carries one.
+func (s *Service) SetStatus(ctx context.Context, auctionID bson.ObjectID, from []string, to string) (Auction, error) {
+	a, ok, err := s.repo.setStatus(ctx, auctionID, from, to)
+	if err != nil {
+		return Auction{}, apperr.Internal(err)
+	}
+	if ok {
+		return a, nil
+	}
+	cur, err := s.repo.get(ctx, auctionID)
+	if err != nil {
+		return Auction{}, err
+	}
+	return Auction{}, apperr.Conflict("Auction is " + cur.Status + ".")
+}
+
+// SetLiveState stores the crash-recovery pointer without bumping version.
+func (s *Service) SetLiveState(ctx context.Context, auctionID bson.ObjectID, ls LiveState) error {
+	if err := s.repo.setLiveState(ctx, auctionID, ls); err != nil {
+		return apperr.As(err)
+	}
+	return nil
+}
+
 func mergeFields(dst map[string]string, err error) {
 	if err == nil {
 		return

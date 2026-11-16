@@ -122,6 +122,61 @@ func (r *repo) deleteDraft(ctx context.Context, id bson.ObjectID) (bool, error) 
 	return res.DeletedCount > 0, nil
 }
 
+// setStatus moves the auction to status `to` when its current status is in
+// from, bumping version. The pipeline update lets wentLiveAt keep its first
+// value ($ifNull). ok is false when the status did not match.
+func (r *repo) setStatus(ctx context.Context, id bson.ObjectID, from []string, to string) (Auction, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	now := mongox.Now()
+	set := bson.D{
+		{Key: "status", Value: to},
+		{Key: "updatedAt", Value: now},
+		{Key: "version", Value: bson.D{{Key: "$add", Value: bson.A{"$version", 1}}}},
+	}
+	pipeline := bson.A{}
+	switch to {
+	case StatusLive:
+		set = append(set, bson.E{Key: "wentLiveAt", Value: bson.D{{Key: "$ifNull", Value: bson.A{"$wentLiveAt", now}}}})
+	case StatusPaused:
+		set = append(set, bson.E{Key: "liveState.pausedAt", Value: now})
+	}
+	pipeline = append(pipeline, bson.D{{Key: "$set", Value: set}})
+	if to == StatusLive {
+		pipeline = append(pipeline, bson.D{{Key: "$unset", Value: bson.A{"liveState.pausedAt"}}})
+	}
+	var a Auction
+	err := r.c.FindOneAndUpdate(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: bson.D{{Key: "$in", Value: from}}}},
+		pipeline,
+		options.FindOneAndUpdate().SetReturnDocument(options.After),
+	).Decode(&a)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Auction{}, false, nil
+	}
+	if err != nil {
+		return Auction{}, false, err
+	}
+	return a, true, nil
+}
+
+// setLiveState replaces liveState without touching version.
+func (r *repo) setLiveState(ctx context.Context, id bson.ObjectID, ls LiveState) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	res, err := r.c.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{{Key: "$set", Value: bson.D{
+		{Key: "liveState", Value: ls},
+		{Key: "updatedAt", Value: mongox.Now()},
+	}}})
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return apperr.NotFound("auction")
+	}
+	return nil
+}
+
 // touch bumps updatedAt. Used inside transactions to serialise concurrent
 // membership changes on one auction (write-write conflict on this document).
 func (r *repo) touch(ctx context.Context, id bson.ObjectID) error {

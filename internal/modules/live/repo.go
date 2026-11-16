@@ -1,0 +1,230 @@
+package live
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
+)
+
+const (
+	lotsColl   = "lots"
+	bidsColl   = "bids"
+	mediaColl  = "live_media"
+	usageColl  = "media_usage"
+	opTimeout  = 5 * time.Second
+	bidTimeout = 3 * time.Second
+	usageField = "minutes"
+)
+
+// Indexes lists the indexes of the live collections.
+func Indexes() []mongox.IndexSpec {
+	return []mongox.IndexSpec{
+		{
+			Collection: lotsColl,
+			Models: []mongo.IndexModel{
+				{
+					Keys:    bson.D{{Key: "auctionId", Value: 1}, {Key: "lotNo", Value: 1}},
+					Options: options.Index().SetUnique(true),
+				},
+				{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "status", Value: 1}}},
+			},
+		},
+		{
+			// Bid ids come from one actor, so they are monotonic and tie-free;
+			// {lotId, _id} replaces {lotId, createdAt}.
+			Collection: bidsColl,
+			Models: []mongo.IndexModel{
+				{Keys: bson.D{{Key: "lotId", Value: 1}, {Key: "_id", Value: 1}}},
+			},
+		},
+		{Collection: mediaColl},
+		{Collection: usageColl},
+	}
+}
+
+type repo struct {
+	lots  *mongo.Collection
+	bids  *mongo.Collection
+	media *mongo.Collection
+	usage *mongo.Collection
+}
+
+func newRepo(db *mongo.Database) *repo {
+	return &repo{
+		lots:  db.Collection(lotsColl),
+		bids:  db.Collection(bidsColl),
+		media: db.Collection(mediaColl),
+		usage: db.Collection(usageColl),
+	}
+}
+
+func (r *repo) insertLot(ctx context.Context, l Lot) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	_, err := r.lots.InsertOne(ctx, l)
+	return err
+}
+
+func (r *repo) getLot(ctx context.Context, id bson.ObjectID) (Lot, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var l Lot
+	err := r.lots.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&l)
+	return l, err
+}
+
+// lastLot returns the auction's highest-numbered lot; ok is false when it has none.
+func (r *repo) lastLot(ctx context.Context, auctionID bson.ObjectID) (Lot, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var l Lot
+	err := r.lots.FindOne(ctx, bson.D{{Key: "auctionId", Value: auctionID}},
+		options.FindOne().SetSort(bson.D{{Key: "lotNo", Value: -1}})).Decode(&l)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Lot{}, false, nil
+	}
+	return l, err == nil, err
+}
+
+// closeLot moves a lot from status `from` to `to`. top and closedAt are
+// stored when non-nil. ok is false when the lot was not in `from`.
+func (r *repo) closeLot(ctx context.Context, id bson.ObjectID, from, to string, top *Top, closedAt *time.Time) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	set := bson.D{{Key: "status", Value: to}}
+	if top != nil {
+		set = append(set, bson.E{Key: "top", Value: *top})
+	}
+	if closedAt != nil {
+		set = append(set, bson.E{Key: "closedAt", Value: *closedAt})
+	}
+	res, err := r.lots.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: from}},
+		bson.D{{Key: "$set", Value: set}})
+	if err != nil {
+		return false, err
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// setTop stores the denormalised top bid; nil clears it.
+func (r *repo) setTop(ctx context.Context, id bson.ObjectID, top *Top) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var upd bson.D
+	if top == nil {
+		upd = bson.D{{Key: "$unset", Value: bson.D{{Key: "top", Value: ""}}}}
+	} else {
+		upd = bson.D{{Key: "$set", Value: bson.D{{Key: "top", Value: *top}}}}
+	}
+	_, err := r.lots.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, upd)
+	return err
+}
+
+func (r *repo) insertBid(ctx context.Context, b Bid) error {
+	ctx, cancel := context.WithTimeout(ctx, bidTimeout)
+	defer cancel()
+	_, err := r.bids.InsertOne(ctx, b)
+	return err
+}
+
+// lotBids returns the lot's live (not undone) bids, oldest first.
+func (r *repo) lotBids(ctx context.Context, lotID bson.ObjectID) ([]Bid, error) {
+	ctx, cancel := context.WithTimeout(ctx, bidTimeout)
+	defer cancel()
+	cur, err := r.bids.Find(ctx,
+		bson.D{{Key: "lotId", Value: lotID}, {Key: "undone", Value: false}},
+		options.Find().SetSort(bson.D{{Key: "_id", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	out := []Bid{}
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (r *repo) markUndone(ctx context.Context, bidID bson.ObjectID) error {
+	ctx, cancel := context.WithTimeout(ctx, bidTimeout)
+	defer cancel()
+	_, err := r.bids.UpdateOne(ctx, bson.D{{Key: "_id", Value: bidID}},
+		bson.D{{Key: "$set", Value: bson.D{{Key: "undone", Value: true}}}})
+	return err
+}
+
+// countBids counts the lot's live bids.
+func (r *repo) countBids(ctx context.Context, lotID bson.ObjectID) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, bidTimeout)
+	defer cancel()
+	return r.bids.CountDocuments(ctx, bson.D{{Key: "lotId", Value: lotID}, {Key: "undone", Value: false}})
+}
+
+// media returns the auction's media state, or the defaults when none is stored.
+func (r *repo) mediaState(ctx context.Context, auctionID bson.ObjectID) (MediaState, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var m MediaState
+	err := r.media.FindOne(ctx, bson.D{{Key: "_id", Value: auctionID}}).Decode(&m)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return MediaState{AuctionID: auctionID, Project: ProjectPrimary}, nil
+	}
+	return m, err
+}
+
+func (r *repo) setMedia(ctx context.Context, m MediaState) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	m.UpdatedAt = mongox.Now()
+	_, err := r.media.UpdateOne(ctx, bson.D{{Key: "_id", Value: m.AuctionID}},
+		bson.D{{Key: "$set", Value: bson.D{
+			{Key: "project", Value: m.Project},
+			{Key: "micsLocked", Value: m.MicsLocked},
+			{Key: "updatedAt", Value: m.UpdatedAt},
+		}}},
+		options.UpdateOne().SetUpsert(true))
+	return err
+}
+
+// addUsage adds minutes to the project's tally for month ("2026-11").
+func (r *repo) addUsage(ctx context.Context, project, month string, minutes int64) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	_, err := r.usage.UpdateOne(ctx, bson.D{{Key: "_id", Value: project + ":" + month}},
+		bson.D{
+			{Key: "$inc", Value: bson.D{{Key: usageField, Value: minutes}}},
+			{Key: "$setOnInsert", Value: bson.D{{Key: "project", Value: project}, {Key: "month", Value: month}}},
+		},
+		options.UpdateOne().SetUpsert(true))
+	return err
+}
+
+// usageMinutes returns the minutes used per project in month. Projects with
+// no usage are absent from the map.
+func (r *repo) usageMinutes(ctx context.Context, month string) (map[string]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	ids := bson.A{ProjectPrimary + ":" + month, ProjectFallback + ":" + month}
+	cur, err := r.usage.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}})
+	if err != nil {
+		return nil, err
+	}
+	var docs []struct {
+		Project string `bson:"project"`
+		Minutes int64  `bson:"minutes"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, err
+	}
+	out := make(map[string]int64, len(docs))
+	for _, d := range docs {
+		out[d.Project] = d.Minutes
+	}
+	return out, nil
+}

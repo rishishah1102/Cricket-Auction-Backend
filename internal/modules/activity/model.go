@@ -23,6 +23,14 @@ const (
 	TypePlayerDeleted     = "player.deleted"
 	TypePlayerReleased    = "player.released"
 	TypePlayersImported   = "players.imported"
+	TypeAuctionLive       = "auction.live"
+	TypeAuctionPaused     = "auction.paused"
+	TypeAuctionResumed    = "auction.resumed"
+	TypeAuctionEnded      = "auction.ended"
+	TypeUnsoldRound       = "auction.unsold_round"
+	TypeLotSold           = "lot.sold"
+	TypeLotUnsold         = "lot.unsold"
+	TypeLotSaleUndone     = "lot.sale_undone"
 )
 
 // Entry is one activity record.

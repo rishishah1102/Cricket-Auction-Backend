@@ -66,6 +66,10 @@ type LiveState struct {
 	LotID    *bson.ObjectID `bson:"lotId,omitempty" json:"lotId"`
 	LotNo    int            `bson:"lotNo" json:"lotNo"`
 	PausedAt *time.Time     `bson:"pausedAt,omitempty" json:"pausedAt"`
+	// Round is "main" or "unsold"; empty means main.
+	Round string `bson:"round" json:"round"`
+	// Skipped lists players moved to the end of the queue, in skip order.
+	Skipped []bson.ObjectID `bson:"skipped,omitempty" json:"skipped,omitempty"`
 }
 
 // Counts are denormalised totals kept by the modules that change them.

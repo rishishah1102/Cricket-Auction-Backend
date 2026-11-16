@@ -15,6 +15,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/live"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/player"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
@@ -98,6 +99,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 	specs = append(specs, auction.Indexes()...)
 	specs = append(specs, team.Indexes()...)
 	specs = append(specs, player.Indexes()...)
+	specs = append(specs, live.Indexes()...)
 	activityRepo := activity.NewRepo(db)
 
 	teamSvc := team.NewService(team.Deps{
