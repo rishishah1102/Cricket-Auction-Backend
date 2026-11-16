@@ -47,7 +47,7 @@ func (h *handler) verify(c *gin.Context) error {
 	if err := httpx.BindJSON(c, &b); err != nil {
 		return err
 	}
-	res, err := h.svc.Verify(c.Request.Context(), b.Email, b.Code, ua(c), c.ClientIP())
+	res, err := h.svc.Verify(c.Request.Context(), b.Email, b.Code, ua(c), httpx.ClientIP(c))
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func (h *handler) refresh(c *gin.Context) error {
 	if err := httpx.BindJSON(c, &b); err != nil {
 		return err
 	}
-	res, err := h.svc.Refresh(c.Request.Context(), b.RefreshToken, ua(c), c.ClientIP())
+	res, err := h.svc.Refresh(c.Request.Context(), b.RefreshToken, ua(c), httpx.ClientIP(c))
 	if err != nil {
 		return err
 	}

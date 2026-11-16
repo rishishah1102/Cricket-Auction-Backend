@@ -40,6 +40,9 @@ type Config struct {
 	Env         string
 	LogLevel    string
 	CORSOrigins []string
+	// TrustProxy makes the first X-Forwarded-For hop the client IP (set it
+	// only behind a proxy that overwrites the header, e.g. Koyeb or Render).
+	TrustProxy bool
 
 	MongoURI string
 	DBName   string
@@ -98,6 +101,8 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.CloudinaryHost == "" || strings.ContainsAny(cfg.CloudinaryHost, "/:@ ") {
 		bad("CLOUDINARY_HOST must be a bare host name")
 	}
+
+	cfg.TrustProxy = strings.EqualFold(get("TRUST_PROXY", "false"), "true")
 
 	for _, o := range strings.Split(get("CORS_ORIGINS", ""), ",") {
 		if o = strings.TrimSpace(o); o != "" {

@@ -25,6 +25,7 @@ Set these as service environment variables (mark secrets as secrets). The same k
 | --- | --- |
 | `APP_ENV` | `production` |
 | `LOG_LEVEL` | `info` |
+| `TRUST_PROXY` | `true` (Koyeb overwrites `X-Forwarded-For`; used for the session IP) |
 | `CORS_ORIGINS` | The Cloudflare Pages origin(s), comma-separated, e.g. `https://cric-auction.pages.dev` |
 | `MONGODB_URI` | MongoDB Atlas connection string (allow Koyeb's egress in the Atlas network access list) |
 | `DATABASE_NAME` | e.g. `auction-refactor` |

@@ -44,7 +44,7 @@ All keys are listed, with comments, in `.env.example`.
 
 | Group | Keys |
 | --- | --- |
-| Server | `PORT`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS` |
+| Server | `PORT`, `APP_ENV`, `LOG_LEVEL`, `CORS_ORIGINS`, `TRUST_PROXY` |
 | Database | `MONGODB_URI`, `DATABASE_NAME` |
 | Auth | `JWT_SECRET`, `OTP_SECRET` (32+ random bytes each) |
 | Email | `MAIL_PROVIDER` (`smtp`, `brevo`, `log`), `MAIL_FROM`, `MAIL_FROM_NAME`, `BREVO_API_KEY`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` |

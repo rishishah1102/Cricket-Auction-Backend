@@ -1,7 +1,6 @@
 package auth
 
 import (
-	"context"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -10,8 +9,6 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
 )
-
-type userIDKey struct{}
 
 // RequireAuth rejects requests without a valid Bearer access token.
 func RequireAuth(iss *Issuer) gin.HandlerFunc {
@@ -28,7 +25,6 @@ func RequireAuth(iss *Issuer) gin.HandlerFunc {
 			return
 		}
 		c.Set("userId", claims.UserID.Hex())
-		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), userIDKey{}, claims.UserID))
 		c.Next()
 	}
 }
@@ -37,10 +33,4 @@ func RequireAuth(iss *Issuer) gin.HandlerFunc {
 func UserID(c *gin.Context) bson.ObjectID {
 	id, _ := bson.ObjectIDFromHex(c.GetString("userId"))
 	return id
-}
-
-// UserIDFrom reads the authenticated user's id from a request context.
-func UserIDFrom(ctx context.Context) (bson.ObjectID, bool) {
-	id, ok := ctx.Value(userIDKey{}).(bson.ObjectID)
-	return id, ok
 }

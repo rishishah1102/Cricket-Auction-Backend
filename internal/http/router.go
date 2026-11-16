@@ -34,10 +34,12 @@ func NewRouter(d Deps) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
 	r.HandleMethodNotAllowed = true
+	_ = r.SetTrustedProxies(nil) // never trust X-Forwarded-* via gin; see middleware.ClientIP
 
 	// Logger wraps Recover so a panic becomes a 500 that is still access-logged.
 	r.Use(
-		middleware.RequestID(),
+		middleware.RequestID(d.Log),
+		middleware.ClientIP(d.Cfg.TrustProxy),
 		middleware.Logger(d.Log),
 		middleware.Recover(d.Log),
 		middleware.CORS(d.Cfg.CORSOrigins),
@@ -50,7 +52,7 @@ func NewRouter(d Deps) *gin.Engine {
 			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 			defer cancel()
 			if err := d.Ready(ctx); err != nil {
-				return apperr.Upstream("The database", err)
+				return apperr.New(http.StatusServiceUnavailable, apperr.UpstreamUnavailable, "The database is not responding.").WithCause(err)
 			}
 		}
 		respond.OK(c, gin.H{"status": "ready"})

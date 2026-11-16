@@ -114,6 +114,7 @@ for needle in "Bearer" "$NEW_REFRESH" "$OLD_REFRESH" "$NEW_ACCESS" "$TOKEN" "$EM
   [[ -z "$needle" ]] && continue
   if grep -qF -- "$needle" "$SERVER_LOG"; then echo "   FAIL log contains '${needle:0:12}...'"; leaks=1; fi
 done
+if grep -q 'otp verified' "$SERVER_LOG" && grep -q 'otp requested' "$SERVER_LOG"; then echo "   ok   service-level logs reach the app logger"; PASSED=$((PASSED+1)); else echo "   FAIL no 'otp requested'/'otp verified' in log"; FAILED=$((FAILED+1)); fi
 if grep -q 'r\*\*\*@example.com' "$SERVER_LOG"; then echo "   ok   emails are masked"; PASSED=$((PASSED+1)); else echo "   FAIL no masked email in log"; FAILED=$((FAILED+1)); fi
 if [[ "$leaks" -eq 0 ]]; then echo "   ok   no codes, tokens, Bearer or raw emails in log"; PASSED=$((PASSED+1)); else FAILED=$((FAILED+1)); fi
 

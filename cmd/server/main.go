@@ -39,6 +39,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	zap.ReplaceGlobals(log) // safety net: logx.From falls back to the app logger
+	if cfg.Env == "production" && len(cfg.CORSOrigins) == 0 {
+		log.Warn("CORS_ORIGINS is empty in production; browser clients will be blocked")
+	}
+
 	handler, cleanup, err := app.Build(ctx, cfg, log)
 	if err != nil {
 		log.Error("build app failed", zap.Error(err))

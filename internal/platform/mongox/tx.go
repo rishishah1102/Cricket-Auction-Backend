@@ -2,6 +2,7 @@ package mongox
 
 import (
 	"context"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
@@ -14,6 +15,8 @@ import (
 // when fn fails. The one exception is the driver's own transaction-timeout
 // error, which is returned as the driver produces it.
 func WithTx(ctx context.Context, c *mongo.Client, fn func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	sess, err := c.StartSession()
 	if err != nil {
 		return err

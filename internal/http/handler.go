@@ -4,6 +4,7 @@ package httpx
 import (
 	"github.com/gin-gonic/gin"
 
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/middleware"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
 )
 
@@ -17,4 +18,12 @@ func H(fn HandlerFunc) gin.HandlerFunc {
 			respond.Error(c, err)
 		}
 	}
+}
+
+// ClientIP returns the client IP resolved by middleware.ClientIP.
+func ClientIP(c *gin.Context) string {
+	if ip := c.GetString(middleware.ClientIPKey); ip != "" {
+		return ip
+	}
+	return c.RemoteIP()
 }

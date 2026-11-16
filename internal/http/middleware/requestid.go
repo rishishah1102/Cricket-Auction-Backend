@@ -17,7 +17,7 @@ const requestIDHeader = "X-Request-ID"
 var requestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 // RequestID assigns each request an ID and a request-scoped logger.
-func RequestID() gin.HandlerFunc {
+func RequestID(base *zap.Logger) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id := c.GetHeader(requestIDHeader)
 		if !requestIDPattern.MatchString(id) {
@@ -25,7 +25,7 @@ func RequestID() gin.HandlerFunc {
 		}
 		c.Set("requestId", id)
 		c.Header(requestIDHeader, id)
-		l := logx.From(c.Request.Context()).With(zap.String("requestId", id))
+		l := base.With(zap.String("requestId", id))
 		c.Request = c.Request.WithContext(logx.With(c.Request.Context(), l))
 		c.Next()
 	}
