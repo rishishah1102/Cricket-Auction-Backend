@@ -45,6 +45,18 @@ const (
 	Busy                 = "BUSY"
 )
 
+// Season (fantasy points) codes.
+const (
+	NotFantasy       = "NOT_FANTASY"
+	RoundLocked      = "ROUND_LOCKED"
+	LineupInvalid    = "LINEUP_INVALID"
+	MatchNotComplete = "MATCH_NOT_COMPLETE"
+	SyncInProgress   = "SYNC_IN_PROGRESS"
+	MappingConflict  = "MAPPING_CONFLICT"
+	QuotaExhausted   = "QUOTA_EXHAUSTED"
+	NotConfigured    = "NOT_CONFIGURED"
+)
+
 // Error is an API error. Cause is logged, never sent to the client.
 type Error struct {
 	Code    string

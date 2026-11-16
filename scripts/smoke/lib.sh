@@ -97,7 +97,69 @@ login() {
 }
 
 # dbtool ARGS...: edits the dev database directly (reads .env in the repo root).
-dbtool() { (cd "$ROOT" && go run scripts/smoke/dbtool/main.go "$@"); }
+#   set <coll> <id> <json>   count <coll> <json>   inc <coll> <id> <json>   del <coll> <id>
+# Built once per script run; $$ is the same in subshells.
+DBTOOL_BIN="${TMPDIR:-/tmp}/smoke-dbtool-$$"
+dbtool() {
+  if [[ ! -x "$DBTOOL_BIN" ]]; then
+    (cd "$ROOT" && go build -o "$DBTOOL_BIN" scripts/smoke/dbtool/main.go) || { echo "FATAL: dbtool build failed" >&2; exit 2; }
+  fi
+  (cd "$ROOT" && "$DBTOOL_BIN" "$@")
+}
+
+# server_start ENV...: builds the server once to $SERVER_BIN and runs it on
+# $SMOKE_PORT (default 8093) with APP_ENV=development, MAIL_PROVIDER=log and
+# the given KEY=VALUE pairs, appending its output to $SERVER_LOG. The real
+# Cricbuzz key is blanked unless an ENV pair sets it. Sets SERVER_PID, then
+# waits for /healthz.
+SERVER_BIN="${SERVER_BIN:-${TMPDIR:-/tmp}/smoke-server-$$}"
+SERVER_PID=""
+server_build() {
+  if [[ ! -x "$SERVER_BIN" ]]; then
+    (cd "$ROOT" && go build -o "$SERVER_BIN" ./cmd/server) || { echo "FATAL: server build failed" >&2; exit 2; }
+  fi
+}
+server_start() {
+  server_build
+  (cd "$ROOT" || exit 2
+   env CRICBUZZ_API_KEY= CRICBUZZ_FIXTURE_DIR= "$@" PORT="${SMOKE_PORT:-8093}" APP_ENV=development MAIL_PROVIDER=log \
+     "$SERVER_BIN" >>"${SERVER_LOG:?set SERVER_LOG}" 2>&1 &
+   echo $! >"$SERVER_BIN.pid")
+  SERVER_PID="$(cat "$SERVER_BIN.pid")"
+  local i
+  for i in $(seq 1 100); do
+    if curl -sf "$BASE/healthz" >/dev/null 2>&1; then return 0; fi
+    kill -0 "$SERVER_PID" 2>/dev/null || { echo "FATAL: server exited during start" >&2; exit 2; }
+    sleep 0.1
+  done
+  echo "FATAL: server did not become healthy" >&2
+  exit 2
+}
+
+# server_stop [-9]: stops the server started by server_start (SIGTERM, or SIGKILL with -9).
+server_stop() {
+  [[ -n "$SERVER_PID" ]] || return 0
+  kill "${1:--TERM}" "$SERVER_PID" 2>/dev/null
+  local i
+  for i in $(seq 1 100); do
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$SERVER_PID" 2>/dev/null; then echo "FATAL: server $SERVER_PID did not stop" >&2; exit 2; fi
+  SERVER_PID=""
+}
+
+# server_refuses ENV...: runs the server in the foreground with the given
+# KEY=VALUE pairs and succeeds when it exits non-zero within 10 s. The output
+# goes to $SERVER_REFUSE_OUT.
+SERVER_REFUSE_OUT="${TMPDIR:-/tmp}/smoke-refuse-$$.out"
+server_refuses() {
+  server_build
+  (cd "$ROOT" && env CRICBUZZ_API_KEY= CRICBUZZ_FIXTURE_DIR= "$@" PORT=0 MAIL_PROVIDER=log \
+    timeout 10 "$SERVER_BIN" >"$SERVER_REFUSE_OUT" 2>&1)
+  local rc=$?
+  [[ "$rc" -ne 0 && "$rc" -ne 124 ]]
+}
 
 # goroutines: prints the server's goroutine count (dev-only, localhost-only route).
 goroutines() {
