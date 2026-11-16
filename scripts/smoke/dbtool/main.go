@@ -1,0 +1,79 @@
+//go:build ignore
+
+// dbtool edits the dev database directly for smoke scripts (mongosh is not
+// installed). It reads .env from the working directory like the server does.
+//
+//	go run scripts/smoke/dbtool/main.go set   <collection> <id> '<json $set doc, extended JSON>'
+//	go run scripts/smoke/dbtool/main.go count <collection> '<json filter, extended JSON>'
+//
+// Example: set '{"wentLiveAt":{"$date":"2026-01-01T00:00:00Z"}}'
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"time"
+
+	"github.com/joho/godotenv"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+func main() {
+	_ = godotenv.Load()
+	if len(os.Args) < 4 {
+		fmt.Fprintln(os.Stderr, "usage: dbtool set <coll> <id> <json> | count <coll> <json>")
+		os.Exit(2)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	client, err := mongo.Connect(options.Client().ApplyURI(os.Getenv("MONGODB_URI")))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "connect failed")
+		os.Exit(1)
+	}
+	defer client.Disconnect(context.Background())
+	coll := client.Database(os.Getenv("DATABASE_NAME")).Collection(os.Args[2])
+
+	switch os.Args[1] {
+	case "set":
+		if len(os.Args) != 5 {
+			fmt.Fprintln(os.Stderr, "usage: dbtool set <coll> <id> <json>")
+			os.Exit(2)
+		}
+		id, err := bson.ObjectIDFromHex(os.Args[3])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "bad id")
+			os.Exit(2)
+		}
+		var doc bson.D
+		if err := bson.UnmarshalExtJSON([]byte(os.Args[4]), false, &doc); err != nil {
+			fmt.Fprintln(os.Stderr, "bad json:", err)
+			os.Exit(2)
+		}
+		res, err := coll.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{{Key: "$set", Value: doc}})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "update failed:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("matched=%d modified=%d\n", res.MatchedCount, res.ModifiedCount)
+	case "count":
+		var filter bson.D
+		if err := bson.UnmarshalExtJSON([]byte(os.Args[3]), false, &filter); err != nil {
+			fmt.Fprintln(os.Stderr, "bad json:", err)
+			os.Exit(2)
+		}
+		n, err := coll.CountDocuments(ctx, filter)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "count failed:", err)
+			os.Exit(1)
+		}
+		fmt.Println(n)
+	default:
+		fmt.Fprintln(os.Stderr, "unknown subcommand")
+		os.Exit(2)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/config"
 	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
@@ -56,8 +57,15 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 	specs = append(specs, user.Indexes()...)
 	specs = append(specs, auth.Indexes()...)
 	specs = append(specs, activity.Indexes()...)
+	specs = append(specs, auction.Indexes()...)
 	activityRepo := activity.NewRepo(db)
-	_ = activityRepo // used by modules from Task 8
+
+	// TeamPurseSyncer, MemberPlayerEnsurer, Cascader, TeamChecker and TeamNames
+	// are left nil: the auction module no-ops them until Tasks 9-10 provide them.
+	auctionMod := auction.NewModule(auction.Deps{
+		Client: client, DB: db, Users: userSvc, Activity: activityRepo,
+	}, requireAuth)
+	authSvc.SetSignInHook(auctionMod.Service)
 	idxCtx, idxCancel := context.WithTimeout(logx.With(ctx, log), 30*time.Second)
 	defer idxCancel()
 	if err := mongox.EnsureIndexes(idxCtx, db, specs...); err != nil {
@@ -73,6 +81,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 		Modules: []httpx.RouteRegistrar{
 			auth.NewRoutes(authSvc),
 			user.NewRoutes(userSvc, requireAuth, auth.UserID),
+			auctionMod,
 		},
 		Ready: func(ctx context.Context) error {
 			pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
