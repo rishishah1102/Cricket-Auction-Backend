@@ -137,8 +137,12 @@ func Load(getenv func(string) string) (Config, error) {
 			bad("MAIL_FROM is required when MAIL_PROVIDER=brevo")
 		}
 	case "smtp":
+		// Gmail and most SMTP providers only accept the authenticated account as sender.
+		if m.From == "" && strings.Contains(m.SMTPUser, "@") {
+			m.From = m.SMTPUser
+		}
 		if m.SMTPHost == "" || m.SMTPUser == "" || m.SMTPPass == "" || m.From == "" {
-			bad("SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD and MAIL_FROM are required when MAIL_PROVIDER=smtp")
+			bad("SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD and MAIL_FROM (defaults to SMTP_USERNAME when it is an email) are required when MAIL_PROVIDER=smtp")
 		}
 		port, err := strconv.Atoi(get("SMTP_PORT", "587"))
 		if err != nil {
