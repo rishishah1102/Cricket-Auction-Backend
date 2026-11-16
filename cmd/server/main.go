@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/joho/godotenv"
+	"go.uber.org/zap"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/app"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/config"
+	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
+)
+
+func main() {
+	if os.Getenv("APP_ENV") != "production" {
+		_ = godotenv.Load() // .env is optional; real environment variables win
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	log, err := logx.New(cfg.Env, cfg.LogLevel)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "logger:", err)
+		os.Exit(1)
+	}
+
+	handler, cleanup, err := app.Build(ctx, cfg, log)
+	if err != nil {
+		log.Error("build app failed", zap.Error(err))
+		_ = log.Sync()
+		os.Exit(1)
+	}
+
+	srv := httpx.NewServer(":"+cfg.Port, handler)
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("server listening", zap.String("port", cfg.Port), zap.String("env", cfg.Env))
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	exitCode := 0
+	select {
+	case <-ctx.Done():
+		log.Info("shutdown signal received")
+	case err := <-errCh:
+		log.Error("server failed", zap.Error(err))
+		exitCode = 1
+	}
+
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		log.Error("server shutdown", zap.Error(err))
+	}
+	cleanup(shutCtx)
+	log.Info("shutdown complete")
+	_ = log.Sync()
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+}
