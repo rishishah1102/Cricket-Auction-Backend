@@ -27,7 +27,7 @@ req POST /auctions '{"name":"Weekend Premier League","kind":"fantasy"}' "$TA"
 expect 201 .data.status draft
 CODE="$(jq -r .data.code <<<"$LAST_BODY")"
 AID="$(jq -r .data.id <<<"$LAST_BODY")"
-[[ "$CODE" =~ ^WPL-[0-9]{4}$ ]] && { echo "   ok   code $CODE matches ^WPL-\\d{4}\$"; PASSED=$((PASSED+1)); } || { echo "   FAIL code $CODE"; FAILED=$((FAILED+1)); }
+[[ "$CODE" =~ ^WPL-[0-9ABCDEFGHJKMNPQRSTVWXYZ]{6}$ ]] && { echo "   ok   code $CODE matches ^WPL-[crockford]{6}\$"; PASSED=$((PASSED+1)); } || { echo "   FAIL code $CODE"; FAILED=$((FAILED+1)); }
 expect 201 .data.rules.purse 120.00
 expect 201 .data.rules.basePrice 0.20
 expect 201 '.data.rules | [.squadMin,.squadMax,.overseasMax,.bidMode,.reserveForMinSquad] | @csv' '18,25,8,"owners",true'
@@ -47,7 +47,7 @@ echo "== join: normalised code, idempotent, parallel"
 req POST /auctions/join "{\"code\":\"  $(tr '[:upper:]' '[:lower:]' <<<"$CODE")  \"}" "$TB"
 expect 200 .data.role viewer
 MB="$(jq -r .data.memberId <<<"$LAST_BODY")"
-req POST /auctions/join '{"code":"NOPE-0000"}' "$TB"
+req POST /auctions/join '{"code":"NOPE-000000"}' "$TB"
 expect 404 .error.message "No auction with that code."
 # fresh user E joins twice in parallel
 login "smoke.e.$TS@example.com"; TE="$TOKEN"

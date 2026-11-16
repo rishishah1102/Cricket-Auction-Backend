@@ -2,14 +2,21 @@ package auction
 
 import (
 	"crypto/rand"
-	"fmt"
-	"math/big"
 	"strings"
 )
 
-// GenerateCode builds a join code like "WPL-4821" from the auction name:
+// codeAlphabet is Crockford base32: no I, L, O or U, so codes read aloud and
+// typed by hand are unambiguous.
+const codeAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+// codeSuffixLen random characters give 32^6 ≈ 1.07e9 codes per prefix (30 bits),
+// which keeps a join code guess-resistant while short enough to share verbally.
+const codeSuffixLen = 6
+
+// GenerateCode builds a join code like "WPL-7K3Q9M" from the auction name:
 // the initials of up to 3 alphanumeric words (a single word gives its first 3
-// letters), or "AUC" when nothing usable remains, then 4 random digits.
+// letters), or "AUC" when nothing usable remains, then 6 random Crockford
+// base32 characters from crypto/rand. The prefix is only a readable label.
 func GenerateCode(name string) string {
 	words := strings.FieldsFunc(name, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
@@ -30,9 +37,16 @@ func GenerateCode(name string) string {
 		}
 		prefix = b.String()
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(10000))
-	if err != nil {
+	var buf [codeSuffixLen]byte
+	if _, err := rand.Read(buf[:]); err != nil {
 		panic("auction: crypto/rand failed: " + err.Error())
 	}
-	return fmt.Sprintf("%s-%04d", strings.ToUpper(prefix), n.Int64())
+	var b strings.Builder
+	b.Grow(len(prefix) + 1 + codeSuffixLen)
+	b.WriteString(strings.ToUpper(prefix))
+	b.WriteByte('-')
+	for _, v := range buf {
+		b.WriteByte(codeAlphabet[v&31]) // 256 is a multiple of 32: no modulo bias
+	}
+	return b.String()
 }
