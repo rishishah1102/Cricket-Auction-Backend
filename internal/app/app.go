@@ -12,6 +12,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/config"
 	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
@@ -33,6 +34,15 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (http.Handle
 			log.Error("mongo disconnect", zap.Error(err))
 		}
 	}
+
+	mailer, err := mail.FromConfig(cfg.Mail, log)
+	if err != nil {
+		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer ccancel()
+		cleanup(cctx)
+		return nil, nil, err
+	}
+	_ = mailer // used by auth in Task 6
 
 	// Each module appends its Indexes() here, e.g. specs = append(specs, auth.Indexes()...).
 	var specs []mongox.IndexSpec
