@@ -165,8 +165,12 @@ func parseBool(raw string) bool {
 	return false
 }
 
-// textLimits are the max lengths of the free-text columns, read from the
-// binding tags of createBody so the import and the create endpoint share one source.
+// textFields are the free-text columns checked by length in parseRow.
+var textFields = []string{"country", "set", "realTeam", "battingStyle", "bowlingStyle", "cricbuzzName"}
+
+// textLimits are the max lengths of textFields, read from the binding tags of
+// createBody so the import and the create endpoint share one source. It panics
+// at startup if a tag is malformed or a field has no positive limit.
 var textLimits = func() map[string]int {
 	out := map[string]int{}
 	t := reflect.TypeOf(createBody{})
@@ -174,11 +178,20 @@ var textLimits = func() map[string]int {
 		f := t.Field(i)
 		key, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 		for _, rule := range strings.Split(f.Tag.Get("binding"), ",") {
-			if v, ok := strings.CutPrefix(rule, "max="); ok && f.Type.Kind() == reflect.String {
-				if n, err := strconv.Atoi(v); err == nil {
-					out[key] = n
-				}
+			v, ok := strings.CutPrefix(rule, "max=")
+			if !ok || f.Type.Kind() != reflect.String {
+				continue
 			}
+			n, err := strconv.Atoi(v)
+			if err != nil {
+				panic("player import: bad max= in binding tag of " + f.Name + ": " + rule)
+			}
+			out[key] = n
+		}
+	}
+	for _, key := range textFields {
+		if out[key] <= 0 {
+			panic("player import: createBody has no positive max= limit for text field " + key)
 		}
 	}
 	return out
@@ -331,8 +344,8 @@ func parseRow(row int, cells []string, col map[string]int, defaultBase money.Cr)
 			add(k, msg)
 		}
 	}
-	for _, key := range []string{"country", "set", "realTeam", "battingStyle", "bowlingStyle", "cricbuzzName"} {
-		if limit := textLimits[key]; limit > 0 && utf8.RuneCountInString(get(key)) > limit {
+	for _, key := range textFields {
+		if limit := textLimits[key]; utf8.RuneCountInString(get(key)) > limit {
 			add(key, "must be at most "+strconv.Itoa(limit)+" characters")
 		}
 	}
