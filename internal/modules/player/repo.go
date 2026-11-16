@@ -215,3 +215,36 @@ func (r *repo) existsForUser(ctx context.Context, auctionID, userID bson.ObjectI
 		options.Count().SetLimit(1))
 	return n > 0, err
 }
+
+func (r *repo) insertMany(ctx context.Context, ps []Player) error {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	_, err := r.c.InsertMany(ctx, ps)
+	return err
+}
+
+// existingNames returns which of the lower-cased names already exist in the auction.
+func (r *repo) existingNames(ctx context.Context, auctionID bson.ObjectID, lower []string) (map[string]bool, error) {
+	out := map[string]bool{}
+	if len(lower) == 0 {
+		return out, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	cur, err := r.c.Find(ctx,
+		bson.D{{Key: "auctionId", Value: auctionID}, {Key: "nameLower", Value: bson.D{{Key: "$in", Value: lower}}}},
+		options.Find().SetProjection(bson.D{{Key: "nameLower", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	var docs []struct {
+		NameLower string `bson:"nameLower"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, err
+	}
+	for _, d := range docs {
+		out[d.NameLower] = true
+	}
+	return out, nil
+}

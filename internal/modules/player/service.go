@@ -130,8 +130,9 @@ func (s *Service) insertNext(ctx context.Context, p *Player) error {
 	return s.repo.insert(ctx, *p)
 }
 
-// Create adds a player to the auction with the next number.
-func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, in Input) (Player, error) {
+// validateInput checks the rules shared by Create and the Excel import and
+// returns the trimmed name and parsed role.
+func validateInput(in Input) (string, cricket.Role, map[string]string) {
 	fields := map[string]string{}
 	name := strings.TrimSpace(in.Name)
 	if !validName(name) {
@@ -144,6 +145,12 @@ func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	if in.PhotoURL != "" && !validImageURL(in.PhotoURL) {
 		fields["photoUrl"] = "must be an https URL"
 	}
+	return name, role, fields
+}
+
+// Create adds a player to the auction with the next number.
+func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, in Input) (Player, error) {
+	name, role, fields := validateInput(in)
 	if len(fields) > 0 {
 		return Player{}, apperr.Validation(fields)
 	}

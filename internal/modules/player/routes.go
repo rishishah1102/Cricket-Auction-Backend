@@ -4,6 +4,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/middleware"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 )
 
@@ -27,5 +28,7 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.POST("/players", admin, httpx.H(r.h.create))
 	s.PATCH("/players/:playerId", admin, httpx.H(r.h.update))
 	s.DELETE("/players/:playerId", admin, httpx.H(r.h.delete))
+	s.POST("/players/import", admin, middleware.RouteBodyLimit(importMaxBytes), httpx.H(r.h.importPlayers))
+	s.GET("/players/import/template", admin, httpx.H(r.h.template))
 	s.POST("/players/:playerId/release", admin, httpx.H(r.h.release))
 }
