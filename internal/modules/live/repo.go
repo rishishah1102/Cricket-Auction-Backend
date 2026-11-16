@@ -71,12 +71,16 @@ func (r *repo) insertLot(ctx context.Context, l Lot) error {
 	return err
 }
 
-func (r *repo) getLot(ctx context.Context, id bson.ObjectID) (Lot, error) {
+// getLot returns one lot; ok is false when it does not exist.
+func (r *repo) getLot(ctx context.Context, id bson.ObjectID) (Lot, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	var l Lot
 	err := r.lots.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&l)
-	return l, err
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Lot{}, false, nil
+	}
+	return l, err == nil, err
 }
 
 // lastLot returns the auction's highest-numbered lot; ok is false when it has none.
@@ -166,7 +170,7 @@ func (r *repo) countBids(ctx context.Context, lotID bson.ObjectID) (int64, error
 	return r.bids.CountDocuments(ctx, bson.D{{Key: "lotId", Value: lotID}, {Key: "undone", Value: false}})
 }
 
-// media returns the auction's media state, or the defaults when none is stored.
+// mediaState returns the auction's media state, or the defaults when none is stored.
 func (r *repo) mediaState(ctx context.Context, auctionID bson.ObjectID) (MediaState, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()

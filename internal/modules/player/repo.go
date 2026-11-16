@@ -198,14 +198,15 @@ func (r *repo) transition(ctx context.Context, auctionID, id bson.ObjectID, from
 	f := idFilter(auctionID, id)
 	f = append(f, bson.E{Key: "status", Value: bson.D{{Key: "$in", Value: from}}})
 	set := bson.D{{Key: "status", Value: to}, {Key: "updatedAt", Value: mongox.Now()}}
-	if sale != nil {
+	unset := to != StatusSold
+	if sale != nil && !unset {
 		set = append(set, bson.E{Key: "sale", Value: *sale})
 	}
 	upd := bson.D{
 		{Key: "$set", Value: set},
 		{Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}},
 	}
-	if to != StatusSold {
+	if unset {
 		upd = append(upd, bson.E{Key: "$unset", Value: bson.D{{Key: "sale", Value: ""}}})
 	}
 	var p Player

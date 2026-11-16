@@ -405,6 +405,12 @@ func (s *Service) SetStatus(ctx context.Context, auctionID bson.ObjectID, from [
 	return Auction{}, apperr.Conflict("Auction is " + cur.Status + ".")
 }
 
+// Touch bumps updatedAt so a transaction that calls it write-conflicts with a
+// concurrent status change (use the caller's transaction context).
+func (s *Service) Touch(ctx context.Context, auctionID bson.ObjectID) error {
+	return wrapInternal(s.repo.touch(ctx, auctionID))
+}
+
 // SetLiveState stores the crash-recovery pointer without bumping version.
 func (s *Service) SetLiveState(ctx context.Context, auctionID bson.ObjectID, ls LiveState) error {
 	if err := s.repo.setLiveState(ctx, auctionID, ls); err != nil {

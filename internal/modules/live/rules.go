@@ -9,15 +9,23 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
 )
 
+// fallbackStep is the step used if increments are empty, which Plan 1
+// validation (ValidateRules) rules out; it only keeps bids moving.
+const fallbackStep money.Cr = 5
+
 // StepFor returns the bid step that applies above top: the first band whose
-// limit is open or strictly above top (so 1.00 steps by the next band).
+// limit is open or strictly above top (so 1.00 steps by the next band). If no
+// band matches it uses the last band's step.
 func StepFor(incs []auction.Increment, top money.Cr) money.Cr {
 	for i := range incs {
 		if incs[i].UpTo == 0 || top < incs[i].UpTo {
 			return incs[i].Step
 		}
 	}
-	return 0
+	if n := len(incs); n > 0 {
+		return incs[n-1].Step
+	}
+	return fallbackStep
 }
 
 // MinNext is the lowest acceptable next bid: base when nobody has bid, else

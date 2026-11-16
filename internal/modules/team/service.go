@@ -25,6 +25,7 @@ import (
 type AuctionReader interface {
 	Get(ctx context.Context, auctionID bson.ObjectID) (auction.Auction, error)
 	IncCounts(ctx context.Context, auctionID bson.ObjectID, deltas map[string]int) error
+	Touch(ctx context.Context, auctionID bson.ObjectID) error
 }
 
 // MemberStore reads owners and demotes owners (implemented by auction.MembersService).
@@ -296,6 +297,10 @@ func (s *Service) Delete(ctx context.Context, actorID, auctionID, teamID bson.Ob
 		}
 		if a.Status == auction.StatusLive || a.Status == auction.StatusPaused {
 			return apperr.Conflict("Teams can't be deleted while the auction is live.")
+		}
+		// Write-conflicts with a concurrent go-live inside its transaction.
+		if err := s.auctions.Touch(ctx, auctionID); err != nil {
+			return err
 		}
 		name = t.Name
 		ok, err := s.repo.deleteEmpty(ctx, auctionID, teamID)
