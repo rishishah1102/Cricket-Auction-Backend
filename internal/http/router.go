@@ -39,7 +39,7 @@ func NewRouter(d Deps) *gin.Engine {
 	// Logger wraps Recover so a panic becomes a 500 that is still access-logged.
 	r.Use(
 		middleware.RequestID(d.Log),
-		middleware.ClientIP(d.Cfg.TrustProxy),
+		middleware.ClientIP(d.Cfg.ProxyHops),
 		middleware.Logger(d.Log),
 		middleware.Recover(d.Log),
 		middleware.CORS(d.Cfg.CORSOrigins),

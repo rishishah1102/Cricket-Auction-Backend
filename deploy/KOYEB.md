@@ -25,7 +25,7 @@ Set these as service environment variables (mark secrets as secrets). The same k
 | --- | --- |
 | `APP_ENV` | `production` |
 | `LOG_LEVEL` | `info` |
-| `TRUST_PROXY` | `true` (Koyeb overwrites `X-Forwarded-For`; used for the session IP) |
+| `TRUST_PROXY_HOPS` | `1` (Koyeb's edge appends the client IP to `X-Forwarded-For`; the rightmost hop is used for the session IP. Check a real request after deploy and raise it if another proxy sits in front) |
 | `CORS_ORIGINS` | The Cloudflare Pages origin(s), comma-separated, e.g. `https://cric-auction.pages.dev` |
 | `MONGODB_URI` | MongoDB Atlas connection string (allow Koyeb's egress in the Atlas network access list) |
 | `DATABASE_NAME` | e.g. `auction-refactor` |

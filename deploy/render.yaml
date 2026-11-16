@@ -20,8 +20,9 @@ services:
         sync: false
       - key: CORS_ORIGINS
         sync: false
-      - key: TRUST_PROXY
-        value: "true"
+      # Proxies appending to X-Forwarded-For; check a real request's header chain after deploy.
+      - key: TRUST_PROXY_HOPS
+        value: "1"
       - key: MONGODB_URI
         sync: false
       - key: DATABASE_NAME
