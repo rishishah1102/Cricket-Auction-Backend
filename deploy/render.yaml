@@ -1,0 +1,58 @@
+# Render blueprint. Render injects PORT itself; the server listens on $PORT.
+#
+# Mail: Render's free plan blocks outbound SMTP ports, so use MAIL_PROVIDER=brevo
+# (HTTPS API) with BREVO_API_KEY and MAIL_FROM set to a sender verified in Brevo.
+# SMTP (Gmail) works on Koyeb instead; see deploy/KOYEB.md.
+#
+# Free web services sleep after 15 minutes idle; the first request after that is slow.
+# Every value is set in the Render dashboard (sync: false keeps secrets out of git).
+services:
+  - type: web
+    name: cric-auction-api
+    runtime: docker
+    dockerfilePath: ./deploy/Dockerfile
+    plan: free
+    healthCheckPath: /healthz
+    envVars:
+      - key: APP_ENV
+        sync: false
+      - key: LOG_LEVEL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: MONGODB_URI
+        sync: false
+      - key: DATABASE_NAME
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: OTP_SECRET
+        sync: false
+      - key: MAIL_PROVIDER
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: MAIL_FROM_NAME
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USERNAME
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: LIVEKIT_URL
+        sync: false
+      - key: LIVEKIT_API_KEY
+        sync: false
+      - key: LIVEKIT_API_SECRET
+        sync: false
+      - key: CRICBUZZ_API_KEY
+        sync: false
+      - key: CRICBUZZ_API_HOST
+        sync: false
+      - key: CLOUDINARY_HOST
+        sync: false
