@@ -162,7 +162,7 @@ Indexes: { tokenHash: 1 } unique; { userId: 1 }; { expiresAt: 1 } TTL
 
 **auctions**
 ```
-_id, name, imageUrl, code (join code like "WPL-2026", unique), kind: fantasy|local,
+_id, name, imageUrl, code (join code like "WPL-7K3Q9M": name initials + 6 Crockford base32 chars, unique), kind: fantasy|local,
 status: draft|ready|live|paused|completed,
 scheduledAt, createdBy,
 rules: { purse, basePrice, squadMin, squadMax, overseasMax,
