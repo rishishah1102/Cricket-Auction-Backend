@@ -61,22 +61,25 @@ func (cs cascaders) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID
 	return nil
 }
 
-// Shutdown budgets for cleanup (main's http.Server.Shutdown runs before it).
+// Shutdown budgets: the hub drain runs next to main's http.Server.Shutdown,
+// the Mongo disconnect after both.
 const (
 	hubShutdownBudget     = 4 * time.Second
 	mongoDisconnectBudget = 4 * time.Second
 )
 
-// Build constructs the dependency graph and returns the handler plus a cleanup
-// that releases external connections. GET /ws goes straight to the realtime
-// hub (outside gin); everything else goes to the gin engine.
-func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.ServeMux, func(context.Context), error) {
+// Build constructs the dependency graph and returns the handler, a drain that
+// closes the live rooms (run it first, next to the HTTP server's shutdown, so
+// sockets move to a new instance at once during a deploy) and a cleanup that
+// releases external connections (run it last). GET /ws goes straight to the
+// realtime hub (outside gin); everything else goes to the gin engine.
+func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.ServeMux, func(context.Context), func(context.Context), error) {
 	connCtx, cancel := context.WithTimeout(logx.With(ctx, log), 10*time.Second)
 	defer cancel()
 
 	client, err := mongox.Connect(connCtx, cfg.MongoURI)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	db := client.Database(cfg.DBName)
 	log.Info("mongo connected", logx.URI("mongo", cfg.MongoURI), zap.String("db", cfg.DBName))
@@ -92,7 +95,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer ccancel()
 		cleanup(cctx)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	players := &latePlayers{}
@@ -136,7 +139,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 		cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer ccancel()
 		cleanup(cctx)
-		return nil, nil, fmt.Errorf("ensure indexes: %w", err)
+		return nil, nil, nil, fmt.Errorf("ensure indexes: %w", err)
 	}
 
 	cbMeter := season.NewMeter(db, cfg.Cricbuzz.MonthlyQuota, cfg.Cricbuzz.FixtureDir != "")
@@ -173,16 +176,18 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	auctionMod.Members.SetNotifier(hub)
 	teamSvc.SetNotifier(hub)
 	playerSvc.SetNotifier(hub)
-	mongoCleanup := cleanup
-	cleanup = func(ctx context.Context) {
-		// Rooms announce server.restarting and close their sockets before
-		// Mongo goes away. The hub and the disconnect each get their own
-		// budget, so slow socket closes cannot starve the disconnect.
+	// Rooms announce server.restarting and close their sockets (1001) before
+	// Mongo goes away. The hub and the disconnect each get their own budget,
+	// so slow socket closes cannot starve the disconnect.
+	drain := func(ctx context.Context) {
 		hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), hubShutdownBudget)
+		defer hcancel()
 		if err := hub.Shutdown(hctx); err != nil {
 			log.Error("live hub shutdown", zap.Error(err))
 		}
-		hcancel()
+	}
+	mongoCleanup := cleanup
+	cleanup = func(ctx context.Context) {
 		mctx, mcancel := context.WithTimeout(context.WithoutCancel(ctx), mongoDisconnectBudget)
 		defer mcancel()
 		mongoCleanup(mctx)
@@ -217,5 +222,5 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	mux := http.NewServeMux()
 	mux.Handle("GET /ws", hub)
 	mux.Handle("/", router)
-	return mux, cleanup, nil
+	return mux, drain, cleanup, nil
 }

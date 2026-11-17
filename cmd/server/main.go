@@ -44,7 +44,7 @@ func main() {
 		log.Warn("CORS_ORIGINS is empty in production; browser clients will be blocked")
 	}
 
-	handler, cleanup, err := app.Build(ctx, cfg, log)
+	handler, drain, cleanup, err := app.Build(ctx, cfg, log)
 	if err != nil {
 		log.Error("build app failed", zap.Error(err))
 		_ = log.Sync()
@@ -70,11 +70,21 @@ func main() {
 		exitCode = 1
 	}
 
+	// The live hub drains next to the HTTP server: websockets are hijacked,
+	// so srv.Shutdown does not wait for them, and closing them right away
+	// sends clients to the new instance instead of leaving two rooms running
+	// one auction during a rolling deploy.
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		drain(context.Background())
+	}()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {
 		log.Error("server shutdown", zap.Error(err))
 	}
+	<-drained
 	cleanCtx, cleanCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cleanCancel()
 	cleanup(cleanCtx)
