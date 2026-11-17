@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -52,7 +53,7 @@ type room struct {
 	cmds       chan cmd
 	register   chan *client
 	unregister chan *client
-	notices    chan Notice
+	pend       pending
 	snaps      chan snapReq
 
 	// loop-owned
@@ -64,6 +65,7 @@ type room struct {
 	presJSON   []byte
 	inCallN    int // distinct users in the call, counted with presence
 	flood      *flood
+	changed    map[bson.ObjectID]time.Time // users whose membership changed recently
 }
 
 func newRoom(h *Hub, auctionID bson.ObjectID) *room {
@@ -79,7 +81,8 @@ func newRoom(h *Hub, auctionID bson.ObjectID) *room {
 		cmds:       make(chan cmd, cmdQueue),
 		register:   make(chan *client),
 		unregister: make(chan *client),
-		notices:    make(chan Notice, noticeQueue),
+		pend:       pending{wake: make(chan struct{}, 1), users: map[bson.ObjectID]time.Time{}},
+		changed:    map[bson.ObjectID]time.Time{},
 		snaps:      make(chan snapReq),
 		clients:    make(map[*client]struct{}),
 	}
@@ -134,8 +137,8 @@ func (r *room) run() {
 			r.leave(c)
 		case m := <-r.cmds:
 			r.handle(m)
-		case n := <-r.notices:
-			r.notice(n)
+		case <-r.pend.wake:
+			r.drainNotices()
 		case s := <-r.snaps:
 			s.reply <- r.snapshot(s.peer)
 		case <-floodC:
@@ -143,6 +146,11 @@ func (r *room) run() {
 		case now := <-tick.C:
 			if r.presDirty {
 				r.flushPresence()
+			}
+			for u, t := range r.changed {
+				if now.Sub(t) > changedKeep {
+					delete(r.changed, u)
+				}
 			}
 			r.h.Tick(r.ctx, now, r.inCallN)
 			if len(r.clients) == 0 && now.Sub(r.emptySince) >= r.hub.opts.IdleAfter {
@@ -181,6 +189,12 @@ func (r *room) kickAll(code websocket.StatusCode, reason string, flush bool) {
 func (r *room) join(c *client) {
 	if len(r.clients) >= maxClients {
 		c.reply <- CloseUnavailable
+		return
+	}
+	if t, ok := r.changed[c.peer.UserID]; ok && t.After(c.peer.AuthAt) {
+		// Membership changed between authorize and register: the role in
+		// c.peer may be stale, so make the client reconnect.
+		c.reply <- CloseMemberChanged
 		return
 	}
 	r.clients[c] = struct{}{}
@@ -377,6 +391,52 @@ func (r *room) stopFlood() {
 	if r.flood != nil {
 		r.flood.timer.Stop()
 		r.flood = nil
+	}
+}
+
+// pending coalesces notices pushed from REST handlers so none is ever lost
+// and the pusher never blocks: a team change is one flag, member changes are
+// a set of user ids, and the room is woken through a one-slot channel.
+type pending struct {
+	mu     sync.Mutex
+	teams  bool
+	users  map[bson.ObjectID]time.Time
+	others []Notice
+	wake   chan struct{}
+}
+
+func (p *pending) add(n Notice) {
+	p.mu.Lock()
+	switch n.Kind {
+	case NoticeTeams:
+		p.teams = true
+	case NoticeMember:
+		p.users[n.UserID] = time.Now()
+	default:
+		p.others = append(p.others, n)
+	}
+	p.mu.Unlock()
+	select {
+	case p.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (r *room) drainNotices() {
+	p := &r.pend
+	p.mu.Lock()
+	teams, users, others := p.teams, p.users, p.others
+	p.teams, p.users, p.others = false, map[bson.ObjectID]time.Time{}, nil
+	p.mu.Unlock()
+	for u, t := range users {
+		r.changed[u] = t
+		r.notice(Notice{Kind: NoticeMember, UserID: u})
+	}
+	if teams {
+		r.notice(Notice{Kind: NoticeTeams})
+	}
+	for _, n := range others {
+		r.notice(n)
 	}
 }
 

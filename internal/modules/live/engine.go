@@ -187,6 +187,19 @@ func (e *Engine) Load(ctx context.Context) error {
 			return err
 		})
 	}
+	if !open && (a.Status == auction.StatusLive || a.Status == auction.StatusPaused) {
+		// Cannot happen through the transactional paths; report and leave
+		// it. Recovery never mutates the DB.
+		g.Go(func() error {
+			items, err := e.d.Players.Queue(gctx, e.auctionID, player.StatusOnBlock)
+			if err != nil {
+				e.log.Warn("onBlock check failed", zap.Error(err))
+			} else if len(items) > 0 {
+				e.log.Warn("players on the block without an open lot", zap.Int("count", len(items)))
+			}
+			return nil
+		})
+	}
 	if err := g.Wait(); err != nil {
 		return err
 	}
@@ -404,13 +417,21 @@ func (e *Engine) Notice(ctx context.Context, n realtime.Notice) []realtime.Event
 	var (
 		teams []team.Team
 		a     auction.Auction
+		err   error
 	)
-	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() (err error) { teams, err = e.d.Teams.List(gctx, e.auctionID); return err })
-	g.Go(func() (err error) { a, err = e.d.Auctions.Get(gctx, e.auctionID); return err })
-	if err := g.Wait(); err != nil {
-		e.log.Warn("team reload on notice failed; using cached teams", zap.Error(err))
-		return nil
+	for attempt := 0; attempt < 2; attempt++ {
+		g, gctx := errgroup.WithContext(ctx)
+		g.Go(func() (err error) { teams, err = e.d.Teams.List(gctx, e.auctionID); return err })
+		g.Go(func() (err error) { a, err = e.d.Auctions.Get(gctx, e.auctionID); return err })
+		if err = g.Wait(); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		// Clients would keep stale purses; have them refetch the snapshot,
+		// which reads the database itself.
+		e.log.Error("team reload on notice failed after retry; asking clients to resync", zap.Error(err))
+		return []realtime.Event{{T: EvResync, Data: struct{}{}}}
 	}
 	e.teams = teams
 	e.auction.Counts = a.Counts
