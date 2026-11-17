@@ -42,6 +42,8 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.POST("/rounds", admin, fantasy, httpx.H(r.h.createRound))
 	s.PATCH("/rounds/:roundId", admin, fantasy, httpx.H(r.h.updateRound))
 	s.DELETE("/rounds/:roundId", admin, fantasy, httpx.H(r.h.deleteRound))
+	s.GET("/rounds/:roundId/lineups", fantasy, httpx.H(r.h.listLineups))
+	s.PUT("/rounds/:roundId/lineups/:teamId", auction.RequireRole(auction.RoleAdmin, auction.RoleOwner), fantasy, httpx.H(r.h.saveLineup))
 	s.GET("/fixtures", fantasy, httpx.H(r.h.listFixtures))
 	s.POST("/fixtures", admin, fantasy, httpx.H(r.h.createFixture))
 	s.PATCH("/fixtures/:fixtureId", admin, fantasy, httpx.H(r.h.updateFixture))

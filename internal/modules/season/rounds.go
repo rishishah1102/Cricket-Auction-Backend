@@ -40,6 +40,8 @@ type Service struct {
 	users       *user.Service
 	act         *activity.Repo
 	fixtureMode bool
+	squads      SquadIDs
+	teams       TeamLister
 }
 
 // NewService builds the season service. fixtureMode selects which recent-match
