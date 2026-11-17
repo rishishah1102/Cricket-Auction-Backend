@@ -3,8 +3,6 @@ package season
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -250,29 +248,7 @@ func (h *handler) deleteFixture(c *gin.Context) error {
 }
 
 // mapErr turns Cricbuzz client errors into API errors.
-func (h *handler) mapErr(ctx context.Context, err error) error {
-	switch {
-	case errors.Is(err, cricbuzz.ErrNotConfigured):
-		return apperr.New(http.StatusServiceUnavailable, apperr.NotConfigured,
-			"Cricbuzz is not set up on this server. You can still enter points by hand.").WithCause(err)
-	case errors.Is(err, cricbuzz.ErrMeter):
-		return apperr.Internal(err)
-	case errors.Is(err, cricbuzz.ErrQuota):
-		msg := "Cricbuzz monthly limit reached. You can still enter points by hand."
-		if u, uerr := h.meter.Usage(ctx); uerr == nil && u.Exhausted {
-			msg = fmt.Sprintf("Cricbuzz has used up its allowance for this month. It resets on %s. You can still enter points by hand.",
-				u.ResetsAt.Format("2 Jan"))
-		} else if uerr == nil {
-			msg = fmt.Sprintf("Cricbuzz monthly limit reached (%d/%d). It resets on %s. You can still enter points by hand.",
-				u.Calls, u.Quota, u.ResetsAt.Format("2 Jan"))
-		}
-		return apperr.New(http.StatusServiceUnavailable, apperr.QuotaExhausted, msg).WithCause(err)
-	case errors.As(err, new(*apperr.Error)):
-		return err
-	default:
-		return apperr.Upstream("Cricbuzz", err)
-	}
-}
+func (h *handler) mapErr(ctx context.Context, err error) error { return cricbuzzErr(ctx, h.meter, err) }
 
 // matches serves the recent matches from cache, or from Cricbuzz when the
 // cache is stale or refresh is set.
@@ -406,5 +382,63 @@ func (h *handler) playerStandings(c *gin.Context) error {
 		return err
 	}
 	respond.List(c, rows, "")
+	return nil
+}
+
+func queryBool(c *gin.Context, key string, fields map[string]string) bool {
+	raw := c.Query(key)
+	if raw == "" {
+		return false
+	}
+	v, err := strconv.ParseBool(raw)
+	if err != nil {
+		fields[key] = "must be true or false"
+	}
+	return v
+}
+
+func (h *handler) cricbuzzPoints(c *gin.Context) error {
+	fid, err := pathID(c, "fixtureId", "fixture")
+	if err != nil {
+		return err
+	}
+	fields := map[string]string{}
+	o := IngestOptions{
+		Apply: queryBool(c, "apply", fields), Refresh: queryBool(c, "refresh", fields),
+		OverwriteManual: queryBool(c, "overwriteManual", fields), Trigger: TriggerAdmin,
+	}
+	if len(fields) > 0 {
+		return apperr.Validation(fields)
+	}
+	res, err := h.svc.IngestFixture(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), fid, o)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, res)
+	return nil
+}
+
+type mappingsBody struct {
+	Mappings []struct {
+		PlayerID     string  `json:"playerId"`
+		CricbuzzID   int     `json:"cricbuzzId"`
+		CricbuzzName *string `json:"cricbuzzName"`
+	} `json:"mappings"`
+}
+
+func (h *handler) putMappings(c *gin.Context) error {
+	var b mappingsBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	in := make([]MappingInput, len(b.Mappings))
+	for i, m := range b.Mappings {
+		in[i] = MappingInput{PlayerID: m.PlayerID, CricbuzzID: m.CricbuzzID, CricbuzzName: m.CricbuzzName}
+	}
+	ids, err := h.svc.PutMappings(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), in)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, gin.H{"reapplied": ids})
 	return nil
 }

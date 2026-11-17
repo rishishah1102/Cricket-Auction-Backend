@@ -145,6 +145,7 @@ type patchBody struct {
 	BattingStyle *string      `json:"battingStyle" binding:"omitempty,max=60"`
 	BowlingStyle *string      `json:"bowlingStyle" binding:"omitempty,max=60"`
 	CricbuzzName *string      `json:"cricbuzzName" binding:"omitempty,max=100"`
+	CricbuzzID   *int         `json:"cricbuzzId" binding:"omitempty,min=0,max=1000000000"`
 	PhotoURL     *string      `json:"photoUrl" binding:"omitempty,max=500"`
 	Stats        *statsBody   `json:"stats"`
 }
@@ -161,7 +162,7 @@ func (h *handler) update(c *gin.Context) error {
 	patch := Patch{
 		Version: b.Version, Name: b.Name, Role: b.Role, Country: b.Country, Overseas: b.Overseas,
 		Set: b.Set, RealTeam: b.RealTeam, BattingStyle: b.BattingStyle, BowlingStyle: b.BowlingStyle,
-		CricbuzzName: b.CricbuzzName, PhotoURL: b.PhotoURL,
+		CricbuzzName: b.CricbuzzName, CricbuzzID: b.CricbuzzID, PhotoURL: b.PhotoURL,
 	}
 	if b.BasePrice != nil {
 		fields := map[string]string{}

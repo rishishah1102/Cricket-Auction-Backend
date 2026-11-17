@@ -16,6 +16,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/cricbuzz"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
@@ -42,6 +43,10 @@ type Service struct {
 	fixtureMode bool
 	squads      SquadIDs
 	teams       TeamLister
+	cb          *cricbuzz.Client
+	meter       *Meter
+	players     PlayerLookup
+	leaseTTL    time.Duration
 }
 
 // NewService builds the season service. fixtureMode selects which recent-match
@@ -50,7 +55,7 @@ func NewService(client *mongo.Client, db *mongo.Database, auctions *auction.Serv
 	if client == nil || db == nil || auctions == nil || users == nil || act == nil {
 		panic("season: missing a required dependency")
 	}
-	return &Service{client: client, auctions: auctions, repo: newRepo(db), users: users, act: act, fixtureMode: fixtureMode}
+	return &Service{client: client, auctions: auctions, repo: newRepo(db), users: users, act: act, fixtureMode: fixtureMode, leaseTTL: defaultLeaseTTL}
 }
 
 func (s *Service) record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {

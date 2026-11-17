@@ -357,7 +357,10 @@ func (s *Service) updateFixture(ctx context.Context, auctionID, fixtureID bson.O
 		if *p.CricbuzzMatchID < 0 {
 			fields["cricbuzzMatchId"] = "must be positive"
 		} else {
-			set = append(set, bson.E{Key: "cricbuzzMatchId", Value: *p.CricbuzzMatchID})
+			set = append(set, bson.E{Key: "cricbuzzMatchId", Value: *p.CricbuzzMatchID},
+				// The old match's sync facts no longer apply.
+				bson.E{Key: "scorecardHash", Value: ""}, bson.E{Key: "unmatched", Value: []UnmatchedName{}},
+				bson.E{Key: "recheckAt", Value: nil}, bson.E{Key: "rechecked", Value: false})
 			// Teams are filled from the cache only when the fixture has none.
 			if *p.CricbuzzMatchID > 0 && p.Teams == nil && len(teams) == 0 {
 				m, ok, err := s.cachedMatch(ctx, *p.CricbuzzMatchID)

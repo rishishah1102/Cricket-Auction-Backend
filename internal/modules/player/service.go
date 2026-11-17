@@ -3,6 +3,8 @@ package player
 import (
 	"context"
 	"errors"
+	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -308,6 +310,9 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 	if patch.CricbuzzName != nil {
 		add("cricbuzzName", *patch.CricbuzzName)
 	}
+	if patch.CricbuzzID != nil {
+		add("cricbuzzId", *patch.CricbuzzID)
+	}
 	if patch.PhotoURL != nil {
 		add("photoUrl", *patch.PhotoURL)
 	}
@@ -320,6 +325,9 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 	out, err := s.repo.updateVersioned(ctx, auctionID, playerID, patch.Version, set, restricted)
 	if errors.Is(err, errVersion) {
 		return Player{}, apperr.Conflict("")
+	}
+	if mongox.IsDuplicateKey(err) && patch.CricbuzzID != nil {
+		return Player{}, s.mappingConflict(ctx, auctionID, *patch.CricbuzzID)
 	}
 	if err != nil {
 		return Player{}, apperr.Internal(err)
@@ -500,4 +508,94 @@ func (s *Service) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, 
 // DeleteByAuction removes every player of an auction (the auction cascade).
 func (s *Service) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID) error {
 	return s.repo.deleteByAuction(ctx, auctionID)
+}
+
+// mappingConflict is the 409 for a Cricbuzz id another player already holds.
+func (s *Service) mappingConflict(ctx context.Context, auctionID bson.ObjectID, cricbuzzID int) error {
+	name := "Another player"
+	if h, err := s.repo.cricbuzzHolders(ctx, auctionID, []int{cricbuzzID}, nil); err == nil && h[cricbuzzID] != "" {
+		name = h[cricbuzzID]
+	}
+	return mappingConflictErr(name)
+}
+
+func mappingConflictErr(name string) error {
+	return apperr.New(http.StatusConflict, apperr.MappingConflict, name+" is already mapped to that Cricbuzz player.")
+}
+
+// MatchCandidates returns every player of the auction with the fields the
+// Cricbuzz name matching needs.
+func (s *Service) MatchCandidates(ctx context.Context, auctionID bson.ObjectID) ([]Candidate, error) {
+	out, err := s.repo.candidates(ctx, auctionID)
+	if err != nil {
+		return nil, apperr.Internal(err)
+	}
+	return out, nil
+}
+
+// SetCricbuzzIDs stores Cricbuzz ids (> 0) on players. An id held by another
+// player, or given to two players, is a 409 MAPPING_CONFLICT. It joins the
+// caller's transaction when there is one, so a conflict rejects the batch.
+func (s *Service) SetCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, ids map[bson.ObjectID]int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	keys := make([]bson.ObjectID, 0, len(ids))
+	for k := range ids {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool { return keys[i].Hex() < keys[j].Hex() })
+	vals := make([]int, 0, len(keys))
+	owner := make(map[int]bool, len(keys))
+	for _, k := range keys {
+		v := ids[k]
+		if v <= 0 {
+			return apperr.Validation(map[string]string{"cricbuzzId": "must be a positive whole number"})
+		}
+		if owner[v] {
+			return mappingConflictErr("Another player in this request")
+		}
+		owner[v] = true
+		vals = append(vals, v)
+	}
+	return s.inTx(ctx, func(ctx context.Context) error {
+		held, err := s.repo.cricbuzzHolders(ctx, auctionID, vals, keys)
+		if err != nil {
+			return err
+		}
+		for _, v := range vals {
+			if name, ok := held[v]; ok {
+				return mappingConflictErr(name)
+			}
+		}
+		ok, err := s.repo.setCricbuzzIDs(ctx, auctionID, keys, ids)
+		if mongox.IsDuplicateKey(err) {
+			return mappingConflictErr("Another player")
+		}
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.NotFound("player")
+		}
+		return nil
+	})
+}
+
+// SetCricbuzzNames stores the Cricbuzz names of players (mapping fixes). It
+// joins the caller's transaction when there is one.
+func (s *Service) SetCricbuzzNames(ctx context.Context, auctionID bson.ObjectID, names map[bson.ObjectID]string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	return s.inTx(ctx, func(ctx context.Context) error {
+		ok, err := s.repo.setCricbuzzNames(ctx, auctionID, names)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.NotFound("player")
+		}
+		return nil
+	})
 }

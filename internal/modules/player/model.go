@@ -53,6 +53,7 @@ type Player struct {
 	PhotoURL     string         `bson:"photoUrl" json:"photoUrl"`
 	UserID       *bson.ObjectID `bson:"userId,omitempty" json:"userId"`
 	CricbuzzName string         `bson:"cricbuzzName" json:"cricbuzzName"`
+	CricbuzzID   int            `bson:"cricbuzzId,omitempty" json:"cricbuzzId"`
 	Status       string         `bson:"status" json:"status"`
 	Sale         *Sale          `bson:"sale,omitempty" json:"sale"`
 	Version      int64          `bson:"version" json:"version"`
@@ -89,6 +90,7 @@ type Patch struct {
 	BattingStyle *string
 	BowlingStyle *string
 	CricbuzzName *string
+	CricbuzzID   *int // 0 clears the mapping
 	PhotoURL     *string
 	Stats        *Stats
 }
@@ -109,4 +111,14 @@ type Filter struct {
 	Q      string
 	After  int
 	Limit  int
+}
+
+// Candidate is the slice of a player that Cricbuzz name matching needs.
+type Candidate struct {
+	ID           bson.ObjectID `bson:"_id"`
+	Name         string        `bson:"name"`
+	CricbuzzName string        `bson:"cricbuzzName"`
+	RealTeam     string        `bson:"realTeam"`
+	Role         cricket.Role  `bson:"role"`
+	CricbuzzID   int           `bson:"cricbuzzId"`
 }

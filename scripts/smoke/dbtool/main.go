@@ -48,17 +48,12 @@ func main() {
 			fmt.Fprintln(os.Stderr, "usage: dbtool set <coll> <id> <json>")
 			os.Exit(2)
 		}
-		id, err := bson.ObjectIDFromHex(os.Args[3])
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "bad id")
-			os.Exit(2)
-		}
 		var doc bson.D
 		if err := bson.UnmarshalExtJSON([]byte(os.Args[4]), false, &doc); err != nil {
 			fmt.Fprintln(os.Stderr, "bad json:", err)
 			os.Exit(2)
 		}
-		res, err := coll.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{{Key: "$set", Value: doc}})
+		res, err := coll.UpdateOne(ctx, bson.D{{Key: "_id", Value: anyID(os.Args[3])}}, bson.D{{Key: "$set", Value: doc}})
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "update failed:", err)
 			os.Exit(1)
