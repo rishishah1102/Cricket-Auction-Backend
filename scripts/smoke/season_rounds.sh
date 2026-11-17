@@ -92,6 +92,11 @@ req POST "/auctions/$AID/fixtures" "{\"roundId\":\"$R1\",\"startsAt\":\"$(iso '+
 expect 201 .data.number 2
 expect 201 '.data.teams | length' 2
 F2="$(jq -r .data.id <<<"$LAST_BODY")"
+echo "== activity"
+req GET "/auctions/$AID/hub" "" "$TA"
+expect 200 '[.data.activity[].type] | (index("round.created") != null) and (index("fixture.created") != null)' true
+expect 200 '[.data.activity[] | select(.type=="fixture.created")][0].data.title | length > 0' true
+
 req POST "/auctions/$AID/fixtures" "{\"roundId\":\"$R2\",\"title\":\"Early\",\"startsAt\":\"$(iso '+7 days')\"}" "$TA"
 expect 422 .error.fields.startsAt "Starts before round 2 locks"
 req POST "/auctions/$AID/fixtures" "{\"roundId\":\"$R1\",\"title\":\"Dup\",\"startsAt\":\"$(iso '+4 hours')\",\"cricbuzzMatchId\":$M1}" "$TA"
@@ -138,6 +143,12 @@ dbtool set rounds "$R1" "{\"locksAt\":{\"\$date\":\"$(iso '-1 hour')\"}}" >/dev/
 req GET "/auctions/$AID/rounds" "" "$TA"
 expect 200 '[.data[] | .status] | join(",")' locked,open,open
 
+echo "== a locked round's locksAt cannot change"
+req PATCH "/auctions/$AID/rounds/$R1" "{\"locksAt\":\"$(iso '+2 hours')\"}" "$TA"
+expect 422 .error.fields.locksAt "This round is already locked."
+req PATCH "/auctions/$AID/rounds/$R1" '{"name":"Week One"}' "$TA"
+expect 200 .data.name "Week One"
+
 echo "== frozen round cannot be pushed into the future"
 dbtool set rounds "$R1" "{\"frozenAt\":{\"\$date\":\"$(iso '-30 minutes')\"}}" >/dev/null
 req PATCH "/auctions/$AID/rounds/$R1" "{\"locksAt\":\"$(iso '+2 hours')\"}" "$TA"
@@ -160,10 +171,29 @@ expect 200 '.data | length' 1
 req POST "/auctions/$AID/rounds" "{\"name\":\"Week 3 again\",\"locksAt\":\"$(iso '+16 days')\"}" "$TA"
 expect 201 .data.number 3
 
-echo "== activity"
-req GET "/auctions/$AID/hub" "" "$TA"
-expect 200 '[.data.activity[].type] | (index("round.created") != null) and (index("fixture.created") != null)' true
-expect 200 '[.data.activity[] | select(.type=="fixture.created")][0].data.title | length > 0' true
+echo "== neighbours after a middle-round delete"
+req POST "/auctions/$AID/rounds" "{\"name\":\"Week 4\",\"locksAt\":\"$(iso '+17 days')\"}" "$TA"
+expect 201 .data.number 4
+R4="$(jq -r .data.id <<<"$LAST_BODY")"
+req POST "/auctions/$AID/rounds" "{\"name\":\"Week 5\",\"locksAt\":\"$(iso '+18 days')\"}" "$TA"
+expect 201 .data.number 5
+R5="$(jq -r .data.id <<<"$LAST_BODY")"
+req DELETE "/auctions/$AID/rounds/$R4" "" "$TA"
+expect 204
+req PATCH "/auctions/$AID/rounds/$R5" "{\"locksAt\":\"$(iso '+15 days 12 hours')\"}" "$TA"
+expect 422 .error.fields.locksAt "must be after round 3 locks"
+
+echo "== parallel CreateRound keeps the invariants"
+for i in 1 2; do
+  curl -sS -o "$TMP/par$i.body" -w '%{http_code}' -X POST "$API/auctions/$AID/rounds" -H "Authorization: Bearer $TA" \
+    -H 'Content-Type: application/json' --data "{\"name\":\"Par $i\",\"locksAt\":\"$(iso "+$((29 + i)) days")\"}" >"$TMP/par$i.code" &
+done
+wait
+echo "   codes: $(cat "$TMP/par1.code") $(cat "$TMP/par2.code")"
+for i in 1 2; do c="$(cat "$TMP/par$i.code")"; [[ "$c" == 201 || "$c" == 409 || "$c" == 422 ]]; check "parallel create $i -> $c is 201/409/422" $?; done
+req GET "/auctions/$AID/rounds" "" "$TA"
+expect 200 '[.data[].number] | . == (sort | unique)' true
+expect 200 '[.data[].locksAt] | . == (sort | unique)' true
 
 echo "== goroutines stay flat across a burst of reads"
 G0="$(goroutines_settled)"

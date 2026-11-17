@@ -184,7 +184,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 			}), auctionMod.Scoped),
 			season.NewRoutes(season.Deps{
 				DB: db, Auctions: auctionMod.Service, Cricbuzz: cbClient, Meter: cbMeter,
-				Service: season.NewService(db, userSvc, activityRepo, cbClient.FixtureMode()),
+				Service: season.NewService(client, db, auctionMod.Service, userSvc, activityRepo, cbClient.FixtureMode()),
 			}, auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {

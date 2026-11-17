@@ -14,13 +14,13 @@ import (
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
 const (
-	maxRoundName   = 40
-	numberAttempts = 4
+	maxRoundName = 40
 )
 
 const (
@@ -34,6 +34,8 @@ const (
 
 // Service holds the season rules for rounds and fixtures.
 type Service struct {
+	client      *mongo.Client
+	auctions    *auction.Service
 	repo        *repo
 	users       *user.Service
 	act         *activity.Repo
@@ -42,15 +44,51 @@ type Service struct {
 
 // NewService builds the season service. fixtureMode selects which recent-match
 // cache the fixture defaults read.
-func NewService(db *mongo.Database, users *user.Service, act *activity.Repo, fixtureMode bool) *Service {
-	if db == nil || users == nil || act == nil {
+func NewService(client *mongo.Client, db *mongo.Database, auctions *auction.Service, users *user.Service, act *activity.Repo, fixtureMode bool) *Service {
+	if client == nil || db == nil || auctions == nil || users == nil || act == nil {
 		panic("season: missing a required dependency")
 	}
-	return &Service{repo: newRepo(db), users: users, act: act, fixtureMode: fixtureMode}
+	return &Service{client: client, auctions: auctions, repo: newRepo(db), users: users, act: act, fixtureMode: fixtureMode}
 }
 
 func (s *Service) record(ctx context.Context, auctionID, actorID bson.ObjectID, typ string, data bson.M) {
 	s.act.RecordAs(ctx, s.users, auctionID, actorID, typ, data)
+}
+
+type event struct {
+	typ  string
+	data bson.M
+}
+
+type eventsKey struct{}
+
+// note queues an activity entry; tx records it after the commit.
+func (s *Service) note(ctx context.Context, typ string, data bson.M) {
+	if evs, ok := ctx.Value(eventsKey{}).(*[]event); ok {
+		*evs = append(*evs, event{typ, data})
+	}
+}
+
+// tx runs a rule-checked write in a transaction that first touches the
+// auction, so concurrent season writers conflict and the driver retries them.
+// fn may run more than once and must do all its reads inside.
+func (s *Service) tx(ctx context.Context, actorID, auctionID bson.ObjectID, fn func(ctx context.Context) error) error {
+	var evs []event
+	err := mongox.WithTx(ctx, s.client, func(tctx context.Context) error {
+		evs = nil
+		tctx = context.WithValue(tctx, eventsKey{}, &evs)
+		if err := s.auctions.Touch(tctx, auctionID); err != nil {
+			return err
+		}
+		return fn(tctx)
+	})
+	if err != nil {
+		return internalErr(err)
+	}
+	for _, e := range evs {
+		s.record(ctx, auctionID, actorID, e.typ, e.data)
+	}
+	return nil
 }
 
 // recomputeRound refreshes a round's scores after its fixtures changed.
@@ -241,15 +279,16 @@ func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.Objec
 		return RoundView{}, apperr.Validation(fields)
 	}
 	locksAt = normTime(locksAt)
-	for attempt := 0; attempt < numberAttempts; attempt++ {
+	var out RoundView
+	err := s.tx(ctx, actorID, auctionID, func(ctx context.Context) error {
 		last, ok, err := s.repo.lastRound(ctx, auctionID)
 		if err != nil {
-			return RoundView{}, internalErr(err)
+			return err
 		}
 		number := 1
 		if ok {
 			if !locksAt.After(last.LocksAt) {
-				return RoundView{}, apperr.Validation(map[string]string{
+				return apperr.Validation(map[string]string{
 					"locksAt": fmt.Sprintf("must be after round %d locks", last.Number)})
 			}
 			number = last.Number + 1
@@ -259,16 +298,14 @@ func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.Objec
 			ID: bson.NewObjectID(), AuctionID: auctionID, Number: number, Name: name, LocksAt: locksAt,
 			Status: RoundOpen, CreatedAt: now, UpdatedAt: now,
 		}
-		err = s.repo.insertRound(ctx, rd)
-		if err == nil {
-			s.record(ctx, auctionID, actorID, activityRoundCreated, bson.M{"number": rd.Number, "name": rd.Name})
-			return viewRound(rd, now, 0), nil
+		if err := s.repo.insertRound(ctx, rd); err != nil {
+			return err
 		}
-		if !mongox.IsDuplicateKey(err) {
-			return RoundView{}, internalErr(err)
-		}
-	}
-	return RoundView{}, apperr.Conflict("Rounds were changed at the same time. Please try again.")
+		s.note(ctx, activityRoundCreated, bson.M{"number": rd.Number, "name": rd.Name})
+		out = viewRound(rd, now, 0)
+		return nil
+	})
+	return out, err
 }
 
 // RoundPatch holds the optional round fields.
@@ -277,14 +314,14 @@ type RoundPatch struct {
 	LocksAt *time.Time
 }
 
-// UpdateRound renames a round or moves its lock time between its neighbours.
-func (s *Service) UpdateRound(ctx context.Context, actorID, auctionID, roundID bson.ObjectID, p RoundPatch) (RoundView, error) {
+func (s *Service) updateRound(ctx context.Context, actorID, auctionID, roundID bson.ObjectID, p RoundPatch) (RoundView, error) {
 	rd, err := s.repo.getRound(ctx, auctionID, roundID)
 	if err != nil {
 		return RoundView{}, internalErr(err)
 	}
 	set := bson.D{}
 	fields := map[string]string{}
+	now := mongox.Now()
 	if p.Name != nil {
 		n := strings.TrimSpace(*p.Name)
 		if !validRoundName(n) {
@@ -298,7 +335,12 @@ func (s *Service) UpdateRound(ctx context.Context, actorID, auctionID, roundID b
 		if at.IsZero() {
 			fields["locksAt"] = "is required"
 		} else if !at.Equal(rd.LocksAt) {
-			if msg, err := s.checkLocksAt(ctx, rd, at); err != nil {
+			if rd.FrozenAt != nil && at.After(now) {
+				return RoundView{}, apperr.Conflict("Round already locked; its XIs are frozen.")
+			}
+			if !now.Before(rd.LocksAt) {
+				fields["locksAt"] = "This round is already locked."
+			} else if msg, err := s.checkLocksAt(ctx, rd, at); err != nil {
 				return RoundView{}, internalErr(err)
 			} else if msg != "" {
 				fields["locksAt"] = msg
@@ -317,8 +359,18 @@ func (s *Service) UpdateRound(ctx context.Context, actorID, auctionID, roundID b
 	if err != nil {
 		return RoundView{}, internalErr(err)
 	}
-	s.record(ctx, auctionID, actorID, activityRoundUpdated, bson.M{"number": updated.Number, "name": updated.Name})
+	s.note(ctx, activityRoundUpdated, bson.M{"number": updated.Number, "name": updated.Name})
 	return s.viewOne(ctx, updated)
+}
+
+// UpdateRound renames a round or moves its lock time between its neighbours.
+func (s *Service) UpdateRound(ctx context.Context, actorID, auctionID, roundID bson.ObjectID, p RoundPatch) (RoundView, error) {
+	var out RoundView
+	err := s.tx(ctx, actorID, auctionID, func(ctx context.Context) (err error) {
+		out, err = s.updateRound(ctx, actorID, auctionID, roundID, p)
+		return err
+	})
+	return out, err
 }
 
 // checkLocksAt validates a new lock time. It returns a field message for
@@ -332,13 +384,21 @@ func (s *Service) checkLocksAt(ctx context.Context, rd Round, at time.Time) (str
 	if err != nil {
 		return "", err
 	}
-	for _, o := range rounds {
-		if o.Number == rd.Number-1 && !at.After(o.LocksAt) {
-			return fmt.Sprintf("must be after round %d locks", o.Number), nil
+	var prev, next *Round
+	for i := range rounds {
+		o := &rounds[i]
+		if o.Number < rd.Number && (prev == nil || o.Number > prev.Number) {
+			prev = o
 		}
-		if o.Number == rd.Number+1 && !at.Before(o.LocksAt) {
-			return fmt.Sprintf("must be before round %d locks", o.Number), nil
+		if o.Number > rd.Number && (next == nil || o.Number < next.Number) {
+			next = o
 		}
+	}
+	if prev != nil && !at.After(prev.LocksAt) {
+		return fmt.Sprintf("must be after round %d locks", prev.Number), nil
+	}
+	if next != nil && !at.Before(next.LocksAt) {
+		return fmt.Sprintf("must be before round %d locks", next.Number), nil
 	}
 	first, ok, err := s.repo.earliestFixtureStart(ctx, rd.ID)
 	if err != nil {
@@ -358,8 +418,7 @@ func (s *Service) viewOne(ctx context.Context, rd Round) (RoundView, error) {
 	return viewRound(rd, mongox.Now(), int(n)), nil
 }
 
-// DeleteRound removes a round that has no fixtures and no lineups.
-func (s *Service) DeleteRound(ctx context.Context, actorID, auctionID, roundID bson.ObjectID) error {
+func (s *Service) deleteRound(ctx context.Context, auctionID, roundID bson.ObjectID) error {
 	rd, err := s.repo.getRound(ctx, auctionID, roundID)
 	if err != nil {
 		return internalErr(err)
@@ -377,6 +436,13 @@ func (s *Service) DeleteRound(ctx context.Context, actorID, auctionID, roundID b
 	if err := s.repo.deleteRound(ctx, auctionID, roundID); err != nil {
 		return internalErr(err)
 	}
-	s.record(ctx, auctionID, actorID, activityRoundDeleted, bson.M{"number": rd.Number, "name": rd.Name})
+	s.note(ctx, activityRoundDeleted, bson.M{"number": rd.Number, "name": rd.Name})
 	return nil
+}
+
+// DeleteRound removes a round that has no fixtures and no lineups.
+func (s *Service) DeleteRound(ctx context.Context, actorID, auctionID, roundID bson.ObjectID) error {
+	return s.tx(ctx, actorID, auctionID, func(ctx context.Context) error {
+		return s.deleteRound(ctx, auctionID, roundID)
+	})
 }

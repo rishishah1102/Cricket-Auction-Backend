@@ -184,15 +184,32 @@ func startsBeforeLock(rd Round) map[string]string {
 }
 
 func fixtureDupErr(err error) error {
-	if strings.Contains(err.Error(), "cricbuzzMatchId") {
-		return apperr.New(http.StatusConflict, apperr.AlreadyExists, "This Cricbuzz match is already a fixture in this auction.").
-			WithFields(map[string]string{"cricbuzzMatchId": "is already used in this auction"})
+	if !mongo.IsDuplicateKeyError(err) {
+		return nil
+	}
+	// Both write errors and command errors (inside a transaction) carry the
+	// index name in their message.
+	var msgs []string
+	var we mongo.WriteException
+	if errors.As(err, &we) {
+		for _, e := range we.WriteErrors {
+			msgs = append(msgs, e.Message)
+		}
+	}
+	var ce mongo.CommandError
+	if errors.As(err, &ce) {
+		msgs = append(msgs, ce.Message)
+	}
+	for _, m := range msgs {
+		if strings.Contains(m, "auctionId_1_cricbuzzMatchId_1") {
+			return apperr.New(http.StatusConflict, apperr.AlreadyExists, "This Cricbuzz match is already a fixture in this auction.").
+				WithFields(map[string]string{"cricbuzzMatchId": "is already used in this auction"})
+		}
 	}
 	return nil
 }
 
-// CreateFixture adds a fixture to a round.
-func (s *Service) CreateFixture(ctx context.Context, actorID, auctionID bson.ObjectID, in FixtureInput) (Fixture, error) {
+func (s *Service) createFixture(ctx context.Context, auctionID bson.ObjectID, in FixtureInput) (Fixture, error) {
 	rd, err := s.repo.getRound(ctx, auctionID, in.RoundID)
 	if err != nil {
 		return Fixture{}, internalErr(err)
@@ -237,35 +254,45 @@ func (s *Service) CreateFixture(ctx context.Context, actorID, auctionID bson.Obj
 	if teams == nil {
 		teams = []string{}
 	}
-	for attempt := 0; attempt < numberAttempts; attempt++ {
-		last, err := s.repo.lastFixtureNumber(ctx, auctionID)
-		if err != nil {
-			return Fixture{}, internalErr(err)
-		}
-		now := mongox.Now()
-		f := Fixture{
-			ID: bson.NewObjectID(), AuctionID: auctionID, RoundID: rd.ID, Number: last + 1, Title: title,
-			StartsAt: normTime(in.StartsAt), CricbuzzMatchID: in.CricbuzzMatchID, Teams: teams,
-			Status: FixtureScheduled, CreatedAt: now, UpdatedAt: now,
-		}
-		err = s.repo.insertFixture(ctx, f)
-		if err == nil {
-			s.record(ctx, auctionID, actorID, activityFixtureCreated, bson.M{"number": f.Number, "title": f.Title})
-			return f, nil
-		}
-		if !mongox.IsDuplicateKey(err) {
-			return Fixture{}, internalErr(err)
-		}
-		if de := fixtureDupErr(err); de != nil {
-			return Fixture{}, de
-		}
+	last, err := s.repo.lastFixtureNumber(ctx, auctionID)
+	if err != nil {
+		return Fixture{}, internalErr(err)
 	}
-	return Fixture{}, apperr.Conflict("Fixtures were changed at the same time. Please try again.")
+	now := mongox.Now()
+	f := Fixture{
+		ID: bson.NewObjectID(), AuctionID: auctionID, RoundID: rd.ID, Number: last + 1, Title: title,
+		StartsAt: normTime(in.StartsAt), CricbuzzMatchID: in.CricbuzzMatchID, Teams: teams,
+		Status: FixtureScheduled, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := s.repo.insertFixture(ctx, f); err != nil {
+		return Fixture{}, internalErr(err)
+	}
+	s.note(ctx, activityFixtureCreated, bson.M{"number": f.Number, "title": f.Title})
+	return f, nil
 }
 
-// UpdateFixture edits a fixture. A scored fixture cannot move to another round
-// or change its Cricbuzz match.
-func (s *Service) UpdateFixture(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID, p FixturePatch) (Fixture, error) {
+// CreateFixture adds a fixture to a round.
+func (s *Service) CreateFixture(ctx context.Context, actorID, auctionID bson.ObjectID, in FixtureInput) (Fixture, error) {
+	var out Fixture
+	err := s.tx(ctx, actorID, auctionID, func(ctx context.Context) (err error) {
+		out, err = s.createFixture(ctx, auctionID, in)
+		return err
+	})
+	return out, mapFixtureDup(err)
+}
+
+// mapFixtureDup turns a duplicate Cricbuzz match into 409 ALREADY_EXISTS.
+func mapFixtureDup(err error) error {
+	if err == nil {
+		return nil
+	}
+	if de := fixtureDupErr(err); de != nil {
+		return de
+	}
+	return err
+}
+
+func (s *Service) updateFixture(ctx context.Context, auctionID, fixtureID bson.ObjectID, p FixturePatch) (Fixture, error) {
 	f, err := s.repo.getFixture(ctx, auctionID, fixtureID)
 	if err != nil {
 		return Fixture{}, internalErr(err)
@@ -350,11 +377,6 @@ func (s *Service) UpdateFixture(ctx context.Context, actorID, auctionID, fixture
 	}
 	updated, err := s.repo.updateFixture(ctx, auctionID, fixtureID, set)
 	if err != nil {
-		if mongox.IsDuplicateKey(err) {
-			if de := fixtureDupErr(err); de != nil {
-				return Fixture{}, de
-			}
-		}
 		return Fixture{}, internalErr(err)
 	}
 	if moving {
@@ -366,12 +388,22 @@ func (s *Service) UpdateFixture(ctx context.Context, actorID, auctionID, fixture
 			}
 		}
 	}
-	s.record(ctx, auctionID, actorID, activityFixtureUpdated, bson.M{"number": updated.Number, "title": updated.Title})
+	s.note(ctx, activityFixtureUpdated, bson.M{"number": updated.Number, "title": updated.Title})
 	return updated, nil
 }
 
-// DeleteFixture removes a fixture and its points, then recomputes its round.
-func (s *Service) DeleteFixture(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID) error {
+// UpdateFixture edits a fixture. A scored fixture cannot move to another round
+// or change its Cricbuzz match.
+func (s *Service) UpdateFixture(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID, p FixturePatch) (Fixture, error) {
+	var out Fixture
+	err := s.tx(ctx, actorID, auctionID, func(ctx context.Context) (err error) {
+		out, err = s.updateFixture(ctx, auctionID, fixtureID, p)
+		return err
+	})
+	return out, mapFixtureDup(err)
+}
+
+func (s *Service) deleteFixtureTx(ctx context.Context, auctionID, fixtureID bson.ObjectID) error {
 	f, err := s.repo.getFixture(ctx, auctionID, fixtureID)
 	if err != nil {
 		return internalErr(err)
@@ -382,6 +414,13 @@ func (s *Service) DeleteFixture(ctx context.Context, actorID, auctionID, fixture
 	if err := s.recomputeRound(ctx, auctionID, f.RoundID); err != nil {
 		return internalErr(err)
 	}
-	s.record(ctx, auctionID, actorID, activityFixtureDeleted, bson.M{"number": f.Number, "title": f.Title})
+	s.note(ctx, activityFixtureDeleted, bson.M{"number": f.Number, "title": f.Title})
 	return nil
+}
+
+// DeleteFixture removes a fixture and its points, then recomputes its round.
+func (s *Service) DeleteFixture(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID) error {
+	return s.tx(ctx, actorID, auctionID, func(ctx context.Context) error {
+		return s.deleteFixtureTx(ctx, auctionID, fixtureID)
+	})
 }
