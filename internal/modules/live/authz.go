@@ -2,6 +2,7 @@ package live
 
 import (
 	"context"
+	"sync"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
@@ -51,13 +52,26 @@ func (a *Authorizer) Authorize(ctx context.Context, token string, auctionID bson
 	if err != nil {
 		return realtime.Peer{}, err
 	}
+	// Both reads in parallel: a reconnect storm after a restart pays one
+	// round trip per handshake, not two. The membership error wins, so an
+	// outsider always gets NOT_FOUND.
+	var (
+		u    user.User
+		uErr error
+		wg   sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		u, uErr = a.users.Get(ctx, c.UserID)
+	}()
 	m, err := a.members.GetMember(ctx, auctionID, c.UserID)
+	wg.Wait()
 	if err != nil {
 		return realtime.Peer{}, err
 	}
-	u, err := a.users.Get(ctx, c.UserID)
-	if err != nil {
-		return realtime.Peer{}, err
+	if uErr != nil {
+		return realtime.Peer{}, uErr
 	}
 	return realtime.Peer{UserID: c.UserID, Name: u.Name, Role: string(m.Role), TeamID: m.TeamID}, nil
 }
