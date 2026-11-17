@@ -102,14 +102,18 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 	}
 	// A pending lots.top cache write goes out first, on its own short budget,
 	// so it can never eat into or fail the op. Ops that rewrite the lot
-	// themselves skip it. Task 5: sold/unsold must write lots.top explicitly
-	// (closeLot with the top) and skip this flush too.
-	if in.Op != OpSkip {
-		e.flushTop(ctx)
-	} else {
+	// themselves skip it: skip, and sold/unsold, whose transaction writes the
+	// final top (closeLot) and clears topDirty only when it commits.
+	budget := opBudget
+	switch in.Op {
+	case OpSkip:
 		e.topDirty = false
+	case OpSold, OpUnsold, OpUndoSale:
+		budget = closeBudget
+	default:
+		e.flushTop(ctx)
 	}
-	ctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
+	ctx, cancel := context.WithTimeout(dbCtx(ctx), budget)
 	defer cancel()
 
 	pre := e.stateOf()
@@ -137,11 +141,17 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 		ev, dup, err = e.end(ctx, p)
 	case OpUndo:
 		ev, err = e.undo(ctx, in)
+	case OpSold:
+		ev, dup, err = e.sold(ctx, p, in)
+	case OpUnsold:
+		ev, dup, err = e.unsold(ctx, p, in)
+	case OpUndoSale:
+		ev, dup, err = e.undoSale(ctx, p, in)
 	default:
 		return nil, false, apperr.Validation(map[string]string{"op": "unknown op"})
 	}
 	if err != nil && apperr.As(err).Code == apperr.InternalCode {
-		ev, dup, err = e.recover(ctx, in, pre, err)
+		ev, dup, err = e.recover(ctx, p, in, pre, err)
 	}
 	return ev, dup, err
 }
@@ -291,7 +301,7 @@ func (e *Engine) stateOf() opState {
 // landed the op succeeds with its normal event; otherwise, if the reloaded
 // state differs from the state before the op, every client is told to fetch a
 // fresh snapshot ("resync") next to the error ack.
-func (e *Engine) recover(ctx context.Context, in *realtime.Inbound, pre opState, opErr error) ([]realtime.Event, bool, error) {
+func (e *Engine) recover(ctx context.Context, p realtime.Peer, in *realtime.Inbound, pre opState, opErr error) ([]realtime.Event, bool, error) {
 	rctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
 	defer cancel()
 	if err := e.Load(rctx); err != nil {
@@ -299,7 +309,7 @@ func (e *Engine) recover(ctx context.Context, in *realtime.Inbound, pre opState,
 		return nil, false, opErr
 	}
 	post := e.stateOf()
-	if ev, ok := e.landed(rctx, in, pre, post); ok {
+	if ev, ok := e.landed(rctx, p, in, pre, post); ok {
 		return ev, false, nil
 	}
 	if post != pre {
@@ -309,8 +319,9 @@ func (e *Engine) recover(ctx context.Context, in *realtime.Inbound, pre opState,
 }
 
 // landed reports whether the reloaded state shows the op's intended effect
-// and returns the event the op would have produced.
-func (e *Engine) landed(ctx context.Context, in *realtime.Inbound, pre, post opState) ([]realtime.Event, bool) {
+// and returns the event the op would have produced. Lot-closing ops also
+// queue their activity entry.
+func (e *Engine) landed(ctx context.Context, p realtime.Peer, in *realtime.Inbound, pre, post opState) ([]realtime.Event, bool) {
 	switch in.Op {
 	case OpGoLive:
 		if post.status == auction.StatusLive && pre.status != post.status {
@@ -349,6 +360,37 @@ func (e *Engine) landed(ctx context.Context, in *realtime.Inbound, pre, post opS
 	case OpUndo:
 		if e.lot != nil && e.lot.ID == pre.lotID && !pre.topBid.IsZero() && post.bids == pre.bids-1 {
 			return []realtime.Event{e.undoneEvent(pre.topBid)}, true
+		}
+	case OpSold, OpUnsold:
+		want := LotSold
+		if in.Op == OpUnsold {
+			want = LotUnsold
+		}
+		lc := e.lastClosed
+		if pre.lotID.IsZero() || e.lot != nil || lc == nil || lc.LotID != pre.lotID || lc.Status != want {
+			return nil, false
+		}
+		var number int
+		if pl, err := e.d.Players.Get(ctx, e.auctionID, lc.PlayerID); err == nil {
+			number = pl.Number
+		}
+		if want == LotUnsold {
+			e.queueActivity(p, activity.TypeLotUnsold, bson.M{"name": lc.PlayerName, "number": number})
+			return []realtime.Event{e.unsoldEvent(lc)}, true
+		}
+		if lc.TeamID == nil {
+			return nil, false
+		}
+		e.queueActivity(p, activity.TypeLotSold, saleActivity(lc.PlayerName, number, e.teamName(*lc.TeamID), lc.Price))
+		return []realtime.Event{e.soldEvent(lc)}, true
+	case OpUndoSale:
+		if pre.lotID.IsZero() && e.lot != nil && e.player != nil && e.lot.Top != nil && e.lot.ID.Hex() == in.LotID &&
+			post.lotNo == pre.lotNo {
+			e.reopened = e.lot.ID
+			top := *e.lot.Top
+			e.queueActivity(p, activity.TypeLotSaleUndone,
+				saleActivity(e.player.Name, e.player.Number, e.teamName(top.TeamID), top.Amount))
+			return []realtime.Event{e.saleUndoneEvent(top.TeamID)}, true
 		}
 	case OpUnsoldRound:
 		if pre.round != RoundUnsold && post.round == RoundUnsold {

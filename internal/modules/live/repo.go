@@ -96,25 +96,49 @@ func (r *repo) lastLot(ctx context.Context, auctionID bson.ObjectID) (Lot, bool,
 	return l, err == nil, err
 }
 
-// closeLot moves a lot from status `from` to `to`. top and closedAt are
-// stored when non-nil. ok is false when the lot was not in `from`.
+// closeLot moves a lot from status `from` to `to` and writes its final top:
+// top is stored when non-nil and removed when nil, so a stale lots.top cache
+// never outlives the lot. closedAt is stored when non-nil. ok is false when
+// the lot was not in `from`.
 func (r *repo) closeLot(ctx context.Context, id bson.ObjectID, from, to string, top *Top, closedAt *time.Time) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	set := bson.D{{Key: "status", Value: to}}
+	upd := bson.D{}
 	if top != nil {
 		set = append(set, bson.E{Key: "top", Value: *top})
+	} else {
+		upd = append(upd, bson.E{Key: "$unset", Value: bson.D{{Key: "top", Value: ""}}})
 	}
 	if closedAt != nil {
 		set = append(set, bson.E{Key: "closedAt", Value: *closedAt})
 	}
+	upd = append(upd, bson.E{Key: "$set", Value: set})
 	res, err := r.lots.UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: from}},
-		bson.D{{Key: "$set", Value: set}})
+		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: from}}, upd)
 	if err != nil {
 		return false, err
 	}
 	return res.MatchedCount > 0, nil
+}
+
+// reopenLot moves a sold lot back to open (closedAt goes, top stays) and
+// returns it as reopened. ok is false when the lot was not sold.
+func (r *repo) reopenLot(ctx context.Context, id bson.ObjectID) (Lot, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var l Lot
+	err := r.lots.FindOneAndUpdate(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: LotSold}},
+		bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: LotOpen}}},
+			{Key: "$unset", Value: bson.D{{Key: "closedAt", Value: ""}}},
+		},
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&l)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Lot{}, false, nil
+	}
+	return l, err == nil, err
 }
 
 // setTop stores the denormalised top bid; nil clears it.
