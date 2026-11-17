@@ -83,6 +83,7 @@ type msg struct {
 	raw []byte
 	v   map[string]any
 	t   string
+	rtt time.Duration // acks: time since the matching send
 }
 
 type wconn struct {
@@ -101,6 +102,8 @@ type wconn struct {
 
 	gate     chan struct{} // noread: closed when reading resumes
 	gateOnce sync.Once
+
+	sent map[string]time.Time // ref -> when it was sent (guarded by mu)
 
 	last  *msg
 	epoch int64
@@ -424,6 +427,19 @@ func (c *wconn) connect(verb string) {
 }
 
 func (c *wconn) write(s string) error {
+	if strings.Contains(s, `"ref"`) {
+		var r struct {
+			Ref string `json:"ref"`
+		}
+		if json.Unmarshal([]byte(s), &r) == nil && r.Ref != "" {
+			c.mu.Lock()
+			if c.sent == nil {
+				c.sent = map[string]time.Time{}
+			}
+			c.sent[r.Ref] = time.Now()
+			c.mu.Unlock()
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return c.c.Write(ctx, websocket.MessageText, []byte(s))
@@ -464,7 +480,15 @@ func (c *wconn) reader(conn *websocket.Conn, out chan struct{}) {
 			fmt.Fprintf(dumpW, `{"conn":%s,"msg":%s}`+"\n", strconv.Quote(c.name), data)
 			dumpMu.Unlock()
 		}
+		recv := time.Now()
 		c.mu.Lock()
+		if m.t == "ack" {
+			ref, _ := m.v["ref"].(string)
+			if at, found := c.sent[ref]; found {
+				m.rtt = recv.Sub(at)
+				delete(c.sent, ref)
+			}
+		}
 		c.checkSeq(m)
 		c.queue = append(c.queue, m)
 		c.signal()
@@ -556,6 +580,11 @@ func (c *wconn) assert(verb string, m *msg, asserts []string) {
 		return
 	}
 	ok("%s %s %s %s", verb, c.name, m.t, strings.Join(asserts, " "))
+	if m.t == "ack" && m.rtt > 0 {
+		if good, _ := m.v["ok"].(bool); good {
+			fmt.Printf("   rtt  %s ref=%v %.2fms\n", c.name, m.v["ref"], float64(m.rtt.Microseconds())/1000)
+		}
+	}
 }
 
 func (c *wconn) none(t string, d time.Duration) {

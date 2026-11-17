@@ -88,9 +88,12 @@ type roundData struct {
 	Count int64 `json:"count"`
 }
 
-// Handle runs a bid, admin or call message. Bids and calls arrive in later
-// tasks; until then they answer NOT_LIVE.
+// Handle runs a bid, admin or call message. Calls arrive in a later task;
+// until then they answer NOT_LIVE.
 func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbound) ([]realtime.Event, bool, error) {
+	if in.T == realtime.TBid {
+		return e.bid(ctx, p, in)
+	}
 	if in.T != realtime.TAdmin {
 		return nil, false, apperr.New(http.StatusConflict, apperr.NotLive, "The auction is not live.")
 	}
@@ -100,6 +103,7 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 	ctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
 	defer cancel()
 
+	e.flushTop(ctx) // an earlier bid's cache write goes before this op changes the lot
 	pre := e.stateOf()
 	var (
 		ev  []realtime.Event
@@ -123,6 +127,8 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 		ev, err = e.unsoldRound(ctx, p)
 	case OpEnd:
 		ev, dup, err = e.end(ctx, p)
+	case OpUndo:
+		ev, err = e.undo(ctx, in)
 	default:
 		return nil, false, apperr.Validation(map[string]string{"op": "unknown op"})
 	}
@@ -254,6 +260,8 @@ type opState struct {
 	lotNo  int
 	status string
 	round  string
+	bids   int           // live bids on the open lot
+	topBid bson.ObjectID // id of the last live bid; zero when none
 }
 
 func (e *Engine) stateOf() opState {
@@ -263,6 +271,9 @@ func (e *Engine) stateOf() opState {
 	}
 	if e.lot != nil {
 		st.lotID = e.lot.ID
+	}
+	if n := len(e.bids); n > 0 {
+		st.bids, st.topBid = n, e.bids[n-1].ID
 	}
 	return st
 }
@@ -326,6 +337,10 @@ func (e *Engine) landed(ctx context.Context, in *realtime.Inbound, pre, post opS
 			if err == nil && ok && l.Status == LotCancelled {
 				return []realtime.Event{{T: EvLotSkipped, Data: skippedData{LotID: l.ID, PlayerID: l.PlayerID}}}, true
 			}
+		}
+	case OpUndo:
+		if e.lot != nil && e.lot.ID == pre.lotID && !pre.topBid.IsZero() && post.bids == pre.bids-1 {
+			return []realtime.Event{e.undoneEvent(pre.topBid)}, true
 		}
 	case OpUnsoldRound:
 		if pre.round != RoundUnsold && post.round == RoundUnsold {

@@ -88,6 +88,7 @@ type Engine struct {
 	lastSet   string // set of the last lot's player; NextPlayer's currentSet
 	lastSetOK bool   // lastSet is known
 	acts      []activity.Item
+	topDirty  bool // lots.top of the open lot is behind e.lot.Top
 }
 
 var _ realtime.Handler = (*Engine)(nil)
@@ -187,6 +188,7 @@ func (e *Engine) Load(ctx context.Context) error {
 	e.auction, e.teams, e.media = a, teams, media
 	e.lastSet, e.lastSetOK = "", false
 	e.lot, e.player, e.bids, e.lastClosed = nil, nil, nil, lastClosed
+	e.topDirty = false
 	if open {
 		lot.Top = nil // bids are the source of truth; lots.top is a cache
 		if n := len(bids); n > 0 {
@@ -377,7 +379,13 @@ func (e *Engine) Snapshot(p realtime.Peer) any {
 func (e *Engine) Notice(context.Context, realtime.Notice) []realtime.Event { return nil }
 
 // Tick runs on the room's housekeeping ticker.
-func (e *Engine) Tick(ctx context.Context, _ time.Time, _ int) { e.flushActivity(ctx) }
+func (e *Engine) Tick(ctx context.Context, _ time.Time, _ int) {
+	e.flushTop(ctx)
+	e.flushActivity(ctx)
+}
 
 // Close runs once when the room exits.
-func (e *Engine) Close(ctx context.Context) { e.flushActivity(ctx) }
+func (e *Engine) Close(ctx context.Context) {
+	e.flushTop(ctx)
+	e.flushActivity(ctx)
+}
