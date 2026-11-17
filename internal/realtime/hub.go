@@ -203,6 +203,7 @@ func (h *Hub) handshake(conn *websocket.Conn) (Peer, bson.ObjectID, websocket.St
 		_ = conn.Close(CloseUnauthorized, apperr.UnauthenticatedCode)
 		return Peer{}, auctionID, CloseUnauthorized, false
 	}
+	authAt := time.Now()
 	actx, acancel := context.WithTimeout(h.ctx, handshakeAfter)
 	defer acancel()
 	p, err := h.authz.Authorize(actx, auth.Token, auctionID)
@@ -225,6 +226,7 @@ func (h *Hub) handshake(conn *websocket.Conn) (Peer, bson.ObjectID, websocket.St
 			return Peer{}, auctionID, CloseInternal, false
 		}
 	}
+	p.AuthAt = authAt
 	return p, auctionID, 0, true
 }
 
@@ -386,19 +388,11 @@ func (h *Hub) Snapshot(ctx context.Context, auctionID bson.ObjectID, p Peer) (js
 	return nil, apperr.Internal(errors.New("live room failed to start"))
 }
 
-// Notify delivers n to the auction's room when it is running.
-func (h *Hub) Notify(ctx context.Context, auctionID bson.ObjectID, n Notice) {
-	r := h.running(auctionID)
-	if r == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(ctx, noticeWait)
-	defer cancel()
-	select {
-	case r.notices <- n:
-	case <-r.done:
-	case <-ctx.Done():
-		h.log.Error("live notice dropped", zap.String("auctionId", auctionID.Hex()), zap.String("kind", n.Kind), zap.Error(ctx.Err()))
+// Notify hands n to the auction's room when it is running. It never blocks
+// and never drops: notices are coalesced per kind in the room.
+func (h *Hub) Notify(_ context.Context, auctionID bson.ObjectID, n Notice) {
+	if r := h.running(auctionID); r != nil {
+		r.pend.add(n)
 	}
 }
 

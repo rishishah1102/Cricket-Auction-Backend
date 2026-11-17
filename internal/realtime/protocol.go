@@ -16,7 +16,7 @@ import (
 const (
 	sendBuffer     = 64
 	cmdQueue       = 256
-	noticeQueue    = 16
+	changedKeep    = time.Minute
 	maxClients     = 300
 	readLimit      = 4096
 	handshakeAfter = 5 * time.Second
@@ -25,7 +25,6 @@ const (
 	pongTimeout    = 10 * time.Second
 	tickEvery      = 2 * time.Second
 	snapshotWait   = 3 * time.Second
-	noticeWait     = 2 * time.Second
 	reactEvery     = 500 * time.Millisecond
 	floodMaxN      = 20000
 	floodMaxBytes  = 4096
@@ -71,6 +70,9 @@ type Peer struct {
 	Name   string
 	Role   string
 	TeamID *bson.ObjectID
+	// AuthAt is when authorization began; a membership change after it
+	// means the role above may be stale.
+	AuthAt time.Time
 }
 
 // Inbound is every client message, decoded into one flat struct.
