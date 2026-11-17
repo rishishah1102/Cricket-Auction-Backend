@@ -49,6 +49,8 @@ type MediaDeps struct {
 	Users    UserGetter
 	Notifier MediaNotifier
 	Log      *zap.Logger
+	// MonthlyMinutes is the per-project monthly budget shown by Usage.
+	MonthlyMinutes int
 }
 
 // MediaService mints LiveKit tokens and runs the admin call controls. It is
@@ -59,6 +61,7 @@ type MediaService struct {
 	users UserGetter
 	note  MediaNotifier
 	log   *zap.Logger
+	limit int // monthly participant-minutes budget per project
 
 	// ping caches the last primary health check, so failover reports from
 	// many clients cost at most one LiveKit call per pingFresh.
@@ -74,7 +77,7 @@ func NewMediaService(d MediaDeps) *MediaService {
 	if d.DB == nil || d.Users == nil || d.Notifier == nil || d.Log == nil {
 		panic("live: MediaDeps is missing a required dependency")
 	}
-	return &MediaService{repo: newRepo(d.DB), lk: d.LiveKit, users: d.Users, note: d.Notifier, log: d.Log}
+	return &MediaService{repo: newRepo(d.DB), lk: d.LiveKit, users: d.Users, note: d.Notifier, log: d.Log, limit: d.MonthlyMinutes}
 }
 
 var errMediaUnavailable = apperr.New(http.StatusServiceUnavailable, apperr.MediaUnavailable,
@@ -287,4 +290,68 @@ func (s *MediaService) SetProject(ctx context.Context, auctionID bson.ObjectID, 
 	}
 	s.note.Notify(ctx, auctionID, realtime.Notice{Kind: realtime.NoticeMedia})
 	return s.view(st), nil
+}
+
+// usageBudget bounds each project's reachability check.
+const usageBudget = 3 * time.Second
+
+// ProjectUsage is one LiveKit project in the usage report.
+type ProjectUsage struct {
+	Name       string `json:"name"`
+	Configured bool   `json:"configured"`
+	Active     bool   `json:"active"`
+	Minutes    int64  `json:"minutes"`
+	Reachable  bool   `json:"reachable"`
+}
+
+// Usage is the reply of GET /live/media/usage. Minutes are approximate: they
+// are participant-minutes reported by our clients and are shared by every
+// auction on the LiveKit project.
+type Usage struct {
+	Month    string         `json:"month"`
+	Limit    int            `json:"limit"`
+	Projects []ProjectUsage `json:"projects"`
+}
+
+// Usage reports this month's call minutes per project and pings each
+// configured project concurrently. Active marks the project this auction's
+// calls go to.
+func (s *MediaService) Usage(ctx context.Context, auctionID bson.ObjectID) (Usage, error) {
+	month := time.Now().UTC().Format("2006-01")
+	var (
+		mins map[string]int64
+		st   MediaState
+	)
+	names := []string{ProjectPrimary, ProjectFallback}
+	out := Usage{Month: month, Limit: s.limit, Projects: make([]ProjectUsage, len(names))}
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		if mins, err = s.repo.usageMinutes(gctx, month); err != nil {
+			return apperr.Internal(err)
+		}
+		return nil
+	})
+	g.Go(func() (err error) { st, err = s.current(gctx, auctionID); return err })
+	for i, n := range names {
+		out.Projects[i] = ProjectUsage{Name: n, Configured: s.lk.Has(n)}
+		if !out.Projects[i].Configured {
+			continue
+		}
+		g.Go(func() error { // each goroutine writes only its own element
+			pctx, cancel := context.WithTimeout(gctx, usageBudget)
+			defer cancel()
+			out.Projects[i].Reachable = s.lk.Ping(pctx, n) == nil
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return Usage{}, err
+	}
+	active := s.activeProject(st)
+	for i := range out.Projects {
+		p := &out.Projects[i]
+		p.Minutes = mins[p.Name]
+		p.Active = p.Configured && p.Name == active
+	}
+	return out, nil
 }

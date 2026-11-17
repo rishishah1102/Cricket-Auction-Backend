@@ -75,6 +75,15 @@ func (h *handler) mics(c *gin.Context) error {
 	return nil
 }
 
+func (h *handler) usage(c *gin.Context) error {
+	out, err := h.media.Usage(c.Request.Context(), auction.AuctionID(c))
+	if err != nil {
+		return err
+	}
+	respond.OK(c, out)
+	return nil
+}
+
 type projectReq struct {
 	Project string `json:"project" binding:"required,oneof=primary fallback"`
 }

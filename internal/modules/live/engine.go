@@ -98,7 +98,17 @@ type Engine struct {
 	// of it acks as a duplicate. Lot ids are unique, so a stale value can only
 	// match while that same lot is open again.
 	reopened bson.ObjectID
+
+	// Call-minutes meter: participant-time not yet written to Mongo. It is
+	// plain state on the room goroutine, so a call costs no goroutine.
+	meterAt    time.Time     // last tick that was metered
+	meterFlush time.Time     // last flush attempt of the current call
+	meterOn    bool          // someone was in the call at the last tick
+	meterAcc   time.Duration // unflushed participant-time
 }
+
+// usageFlushEvery is how often whole call minutes are written to Mongo.
+const usageFlushEvery = time.Minute
 
 var _ realtime.Handler = (*Engine)(nil)
 
@@ -471,18 +481,66 @@ func (e *Engine) mediaNotice(ctx context.Context) []realtime.Event {
 	return []realtime.Event{{T: EvMediaState, Data: view(m, e.d.MediaFallback)}}
 }
 
-// Tick runs on the room's housekeeping ticker.
-func (e *Engine) Tick(ctx context.Context, _ time.Time, _ int) {
+// Tick runs on the room's housekeeping ticker. inCall is the number of
+// distinct users in the call; their time is accumulated and written once a
+// minute (whole minutes only, the remainder is kept). No write happens while
+// nobody is in a call.
+func (e *Engine) Tick(ctx context.Context, now time.Time, inCall int) {
 	if e.bidSinceTick {
 		e.bidSinceTick = false // debounce: flush once bidding pauses for a tick
 	} else {
 		e.flushTop(ctx)
 	}
 	e.flushActivity(ctx)
+	e.meter(ctx, now, inCall)
+}
+
+// meter adds elapsed x inCall to the tally. While anyone is in the call it
+// flushes every minute (counted from when the call became active); when the
+// last participant leaves it flushes once more. Idle rooms write nothing.
+func (e *Engine) meter(ctx context.Context, now time.Time, inCall int) {
+	if !e.d.MediaConfigured {
+		return
+	}
+	switch {
+	case inCall > 0:
+		if !e.meterOn {
+			e.meterOn, e.meterFlush = true, now
+		}
+		if !e.meterAt.IsZero() {
+			if d := now.Sub(e.meterAt); d > 0 {
+				e.meterAcc += d * time.Duration(inCall)
+			}
+		}
+		if now.Sub(e.meterFlush) >= usageFlushEvery {
+			e.meterFlush = now
+			e.flushUsage(ctx, now)
+		}
+	case e.meterOn:
+		e.meterOn = false
+		e.flushUsage(ctx, now)
+	}
+	e.meterAt = now
+}
+
+// flushUsage writes whole minutes to the served project's monthly tally and
+// keeps the remainder. A failed write keeps everything for the next flush.
+func (e *Engine) flushUsage(ctx context.Context, now time.Time) {
+	mins := e.meterAcc / time.Minute
+	if mins < 1 {
+		return
+	}
+	project := servedProject(e.media.Project, e.d.MediaFallback)
+	if err := e.repo.addUsage(dbCtx(ctx), project, now.UTC().Format("2006-01"), int64(mins)); err != nil {
+		e.log.Warn("call minutes flush failed; will retry", zap.Error(err))
+		return
+	}
+	e.meterAcc -= mins * time.Minute
 }
 
 // Close runs once when the room exits.
 func (e *Engine) Close(ctx context.Context) {
 	e.flushTop(ctx)
 	e.flushActivity(ctx)
+	e.flushUsage(ctx, time.Now())
 }

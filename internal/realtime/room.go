@@ -306,7 +306,14 @@ func (r *room) handle(m cmd) {
 		r.react(c, in.Emoji)
 	case TDebug:
 		r.debug(c, in)
-	case TBid, TAdmin, TCall:
+	case TCall:
+		// Call membership is the room's own state: no handler, no ack. A
+		// disconnect counts as on:false (leave drops the client).
+		if in.On != nil && c.inCall != *in.On {
+			c.inCall = *in.On
+			r.presDirty = true
+		}
+	case TBid, TAdmin:
 		ev, dup, err := r.h.Handle(r.ctx, c.peer, in)
 		if err != nil {
 			ae := apperr.As(err)
@@ -318,10 +325,6 @@ func (r *room) handle(m cmd) {
 				r.broadcast(e.T, e.Data)
 			}
 			return
-		}
-		if in.T == TCall && in.On != nil && c.inCall != *in.On {
-			c.inCall = *in.On
-			r.presDirty = true
 		}
 		r.unicast(c, ackOK(in.Ref, dup))
 		for _, e := range ev {

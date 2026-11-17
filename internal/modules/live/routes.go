@@ -27,5 +27,6 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.POST("/live/media-token", httpx.H(r.h.mediaToken))
 	s.POST("/live/media/mute-all", admin, httpx.H(r.h.muteAll))
 	s.POST("/live/media/mics", admin, httpx.H(r.h.mics))
+	s.GET("/live/media/usage", admin, httpx.H(r.h.usage))
 	s.POST("/live/media/project", admin, httpx.H(r.h.project))
 }
