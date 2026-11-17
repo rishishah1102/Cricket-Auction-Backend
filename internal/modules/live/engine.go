@@ -409,7 +409,13 @@ type teamsData struct {
 // and maxBid are current for the next bid, and pushes them to every client.
 // The sold count is refreshed too, since a release lowers it.
 func (e *Engine) Notice(ctx context.Context, n realtime.Notice) []realtime.Event {
-	if n.Kind != realtime.NoticeTeams {
+	switch n.Kind {
+	case realtime.NoticeTeams:
+	case realtime.NoticeMedia:
+		return e.mediaNotice(ctx)
+	case realtime.NoticeMuted:
+		return []realtime.Event{{T: EvMediaMuted, Data: n.Data}}
+	default:
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
@@ -436,6 +442,29 @@ func (e *Engine) Notice(ctx context.Context, n realtime.Notice) []realtime.Event
 	e.teams = teams
 	e.auction.Counts = a.Counts
 	return []realtime.Event{{T: EvTeamsUpdated, Data: teamsData{Teams: e.snapTeams()}}}
+}
+
+// mediaNotice re-reads the media state a REST call changed (the database is
+// the order of truth when changes race) and broadcasts media.state. A read
+// failure is logged only: tokens and LiveKit permissions come from the
+// database, so only the UI hint is stale until the next notice or room load
+// (a resync would serve the same cached state).
+func (e *Engine) mediaNotice(ctx context.Context) []realtime.Event {
+	var (
+		m   MediaState
+		err error
+	)
+	for attempt := 0; attempt < 2; attempt++ {
+		if m, err = e.repo.mediaState(dbCtx(ctx), e.auctionID); err == nil {
+			break
+		}
+	}
+	if err != nil {
+		e.log.Error("media reload on notice failed after retry", zap.Error(err))
+		return nil
+	}
+	e.media = m
+	return []realtime.Event{{T: EvMediaState, Data: view(m)}}
 }
 
 // Tick runs on the room's housekeeping ticker.

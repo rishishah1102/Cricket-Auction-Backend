@@ -22,6 +22,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/workspace"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/cricbuzz"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/livekit"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
@@ -150,10 +151,20 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	seasonSvc.BindLineups(playerSvc, teamSvc)
 	playerSvc.SetFreezer(seasonSvc)
 
+	var lkProjects []livekit.Project
+	if l := cfg.LiveKit; l.Configured() {
+		lkProjects = append(lkProjects, livekit.Project{Name: livekit.Primary, URL: l.URL, APIKey: l.APIKey, APISecret: l.APISecret})
+	}
+	if l := cfg.LiveKitFallback; l.Configured() {
+		lkProjects = append(lkProjects, livekit.Project{Name: livekit.Fallback, URL: l.URL, APIKey: l.APIKey, APISecret: l.APISecret})
+	}
+	lk := livekit.New(lkProjects...)
+	log.Info("livekit", zap.Bool("primary", lk.Has(livekit.Primary)), zap.Bool("fallback", lk.Has(livekit.Fallback)))
+
 	hub := realtime.NewHub(log,
 		live.NewFactory(live.EngineDeps{
 			DB: db, Auctions: auctionMod.Service, Teams: teamSvc, Players: playerSvc, Activity: activityRepo, Log: log,
-			MediaConfigured: cfg.LiveKit.URL != "" && cfg.LiveKit.APIKey != "" && cfg.LiveKit.APISecret != "",
+			MediaConfigured: lk.Has(livekit.Primary),
 		}),
 		live.NewAuthorizer(issuer, auctionMod.Members, userSvc),
 		realtime.Options{IdleAfter: cfg.LiveRoomIdle, Origins: cfg.CORSOrigins, Dev: cfg.IsDev()},
@@ -184,7 +195,9 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 			user.NewRoutes(userSvc, requireAuth, auth.UserID),
 			auctionMod,
 			team.NewRoutes(teamSvc, auctionMod.Scoped),
-			live.NewRoutes(hub, auctionMod.Scoped),
+			live.NewRoutes(hub, live.NewMediaService(live.MediaDeps{
+				DB: db, LiveKit: lk, Users: userSvc, Notifier: hub, Log: log,
+			}), auctionMod.Scoped),
 			player.NewRoutes(playerSvc, auctionMod.Scoped),
 			workspace.NewRoutes(workspace.NewService(workspace.Deps{
 				Auctions: auctionMod.Service, Teams: teamSvc, Members: auctionMod.Members,

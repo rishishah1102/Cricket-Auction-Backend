@@ -208,18 +208,20 @@ func (r *repo) mediaState(ctx context.Context, auctionID bson.ObjectID) (MediaSt
 	return m, err
 }
 
-func (r *repo) setMedia(ctx context.Context, m MediaState) error {
+// updateMedia sets one field of the auction's media state atomically (so a
+// concurrent change of the other field is never lost) and returns the state
+// after the write. onInsert gives the other field's default for a new doc.
+func (r *repo) updateMedia(ctx context.Context, auctionID bson.ObjectID, set, onInsert bson.E) (MediaState, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	m.UpdatedAt = mongox.Now()
-	_, err := r.media.UpdateOne(ctx, bson.D{{Key: "_id", Value: m.AuctionID}},
-		bson.D{{Key: "$set", Value: bson.D{
-			{Key: "project", Value: m.Project},
-			{Key: "micsLocked", Value: m.MicsLocked},
-			{Key: "updatedAt", Value: m.UpdatedAt},
-		}}},
-		options.UpdateOne().SetUpsert(true))
-	return err
+	var m MediaState
+	err := r.media.FindOneAndUpdate(ctx, bson.D{{Key: "_id", Value: auctionID}},
+		bson.D{
+			{Key: "$set", Value: bson.D{set, {Key: "updatedAt", Value: mongox.Now()}}},
+			{Key: "$setOnInsert", Value: bson.D{onInsert}},
+		},
+		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After)).Decode(&m)
+	return m, err
 }
 
 // addUsage adds minutes to the project's tally for month ("2026-11").

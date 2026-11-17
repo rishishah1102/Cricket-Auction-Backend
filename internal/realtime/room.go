@@ -396,10 +396,13 @@ func (r *room) stopFlood() {
 
 // pending coalesces notices pushed from REST handlers so none is ever lost
 // and the pusher never blocks: a team change is one flag, member changes are
-// a set of user ids, and the room is woken through a one-slot channel.
+// a set of user ids, a media change is one flag (the handler re-reads the
+// state), and the room is woken through a one-slot channel. others holds
+// mute-all notices, at most one per admin REST call.
 type pending struct {
 	mu     sync.Mutex
 	teams  bool
+	media  bool
 	users  map[bson.ObjectID]time.Time
 	others []Notice
 	wake   chan struct{}
@@ -410,6 +413,8 @@ func (p *pending) add(n Notice) {
 	switch n.Kind {
 	case NoticeTeams:
 		p.teams = true
+	case NoticeMedia:
+		p.media = true
 	case NoticeMember:
 		p.users[n.UserID] = time.Now()
 	default:
@@ -425,8 +430,8 @@ func (p *pending) add(n Notice) {
 func (r *room) drainNotices() {
 	p := &r.pend
 	p.mu.Lock()
-	teams, users, others := p.teams, p.users, p.others
-	p.teams, p.users, p.others = false, map[bson.ObjectID]time.Time{}, nil
+	teams, media, users, others := p.teams, p.media, p.users, p.others
+	p.teams, p.media, p.users, p.others = false, false, map[bson.ObjectID]time.Time{}, nil
 	p.mu.Unlock()
 	for u, t := range users {
 		r.changed[u] = t
@@ -434,6 +439,9 @@ func (r *room) drainNotices() {
 	}
 	if teams {
 		r.notice(Notice{Kind: NoticeTeams})
+	}
+	if media {
+		r.notice(Notice{Kind: NoticeMedia})
 	}
 	for _, n := range others {
 		r.notice(n)

@@ -16,6 +16,8 @@ const (
 
 	defaultCricbuzzHost = "crickbuzz-official-apis.p.rapidapi.com"
 	defaultLeaseSeconds = 60
+
+	defaultLiveKitMinutes = 5000
 )
 
 type MailConfig struct {
@@ -34,6 +36,9 @@ type LiveKitConfig struct {
 	APIKey    string
 	APISecret string
 }
+
+// Configured reports whether the project's three keys are set.
+func (l LiveKitConfig) Configured() bool { return l.URL != "" && l.APIKey != "" && l.APISecret != "" }
 
 type CricbuzzConfig struct {
 	APIKey  string
@@ -73,10 +78,14 @@ type Config struct {
 	JWTSecret []byte
 	OTPSecret []byte
 
-	Mail     MailConfig
-	LiveKit  LiveKitConfig
-	Cricbuzz CricbuzzConfig
-	Season   SeasonConfig
+	Mail    MailConfig
+	LiveKit LiveKitConfig
+	// LiveKitFallback is the optional second project (the _2 keys).
+	LiveKitFallback LiveKitConfig
+	// LiveKitMonthlyMinutes is the participant-minutes budget per project per month.
+	LiveKitMonthlyMinutes int
+	Cricbuzz              CricbuzzConfig
+	Season                SeasonConfig
 
 	CloudinaryHost string
 
@@ -116,16 +125,42 @@ func Load(getenv func(string) string) (Config, error) {
 		MongoURI:       require("MONGODB_URI"),
 		DBName:         require("DATABASE_NAME"),
 		CloudinaryHost: get("CLOUDINARY_HOST", "res.cloudinary.com"),
-		LiveKit: LiveKitConfig{
-			URL:       get("LIVEKIT_URL", ""),
-			APIKey:    get("LIVEKIT_API_KEY", ""),
-			APISecret: get("LIVEKIT_API_SECRET", ""),
-		},
 		Cricbuzz: CricbuzzConfig{
 			APIKey:     get("CRICBUZZ_API_KEY", ""),
 			APIHost:    get("CRICBUZZ_API_HOST", defaultCricbuzzHost),
 			FixtureDir: get("CRICBUZZ_FIXTURE_DIR", ""),
 		},
+	}
+
+	// Each LiveKit group is all-or-none; the fallback needs the primary.
+	livekit := func(suffix string) LiveKitConfig {
+		l := LiveKitConfig{
+			URL:       get("LIVEKIT_URL"+suffix, ""),
+			APIKey:    get("LIVEKIT_API_KEY"+suffix, ""),
+			APISecret: get("LIVEKIT_API_SECRET"+suffix, ""),
+		}
+		set := 0
+		for _, v := range [...]string{l.URL, l.APIKey, l.APISecret} {
+			if v != "" {
+				set++
+			}
+		}
+		if set != 0 && set != 3 {
+			bad("LIVEKIT_URL%[1]s, LIVEKIT_API_KEY%[1]s and LIVEKIT_API_SECRET%[1]s must be set together or all left empty", suffix)
+		}
+		if l.URL != "" && !strings.HasPrefix(l.URL, "wss://") && !strings.HasPrefix(l.URL, "https://") {
+			bad("LIVEKIT_URL%s must start with wss:// or https://", suffix)
+		}
+		return l
+	}
+	cfg.LiveKit, cfg.LiveKitFallback = livekit(""), livekit("_2")
+	if cfg.LiveKitFallback.Configured() && !cfg.LiveKit.Configured() {
+		bad("the LIVEKIT_URL_2 group needs the primary LIVEKIT_URL group")
+	}
+	if n, err := strconv.Atoi(get("LIVEKIT_MONTHLY_MINUTES", strconv.Itoa(defaultLiveKitMinutes))); err != nil || n < 1 || n > 10000000 {
+		bad("LIVEKIT_MONTHLY_MINUTES must be a number from 1 to 10000000")
+	} else {
+		cfg.LiveKitMonthlyMinutes = n
 	}
 
 	if q, err := strconv.Atoi(get("CRICBUZZ_MONTHLY_QUOTA", "90")); err != nil || q < 1 || q > 100000 {
