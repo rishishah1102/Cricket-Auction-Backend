@@ -6,6 +6,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
+
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
 )
 
 // Logger writes one line per request. It never logs headers or bodies.
@@ -30,6 +32,8 @@ func Logger(l *zap.Logger) gin.HandlerFunc {
 			zap.String("userId", c.GetString("userId")),
 		}
 		switch {
+		case status == respond.StatusClientClosed:
+			l.Debug("request", fields...)
 		case status >= http.StatusInternalServerError:
 			if last := c.Errors.Last(); last != nil {
 				fields = append(fields, zap.Error(last.Err))

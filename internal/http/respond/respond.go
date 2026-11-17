@@ -2,6 +2,8 @@
 package respond
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"reflect"
 
@@ -9,6 +11,9 @@ import (
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 )
+
+// StatusClientClosed is the (nginx) status logged when the client aborted.
+const StatusClientClosed = 499
 
 type dataBody struct {
 	Data any `json:"data"`
@@ -54,8 +59,13 @@ func Error(c *gin.Context, err error) {
 	if err == nil {
 		return
 	}
-	ae := apperr.As(err)
 	_ = c.Error(err)
+	if c.Request.Context().Err() != nil && errors.Is(err, context.Canceled) {
+		// The client went away; nobody reads the body and it is not a 500.
+		c.AbortWithStatus(StatusClientClosed)
+		return
+	}
+	ae := apperr.As(err)
 	c.AbortWithStatusJSON(ae.Status, errEnvelope{
 		Error:     errBody{Code: ae.Code, Message: ae.Message, Fields: ae.Fields},
 		RequestID: c.GetString("requestId"),
