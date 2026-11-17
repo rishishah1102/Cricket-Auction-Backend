@@ -454,7 +454,22 @@ func (s *Service) Queue(ctx context.Context, auctionID bson.ObjectID, status str
 // not sold. A mismatch returns 409 CONFLICT. It joins the caller's
 // transaction when ctx carries one.
 func (s *Service) Transition(ctx context.Context, auctionID, playerID bson.ObjectID, from []string, to string, sale *Sale) (Player, error) {
-	p, ok, err := s.repo.transition(ctx, auctionID, playerID, from, to, sale)
+	p, ok, err := s.repo.transition(ctx, auctionID, playerID, nil, from, to, sale)
+	if err != nil {
+		return Player{}, apperr.Internal(err)
+	}
+	if !ok {
+		return Player{}, apperr.Conflict("Player is no longer available.")
+	}
+	return p, nil
+}
+
+// UndoSale moves a player sold in lot lotID back on the block and clears the
+// sale. A player not sold, or sold in another lot, returns 409 CONFLICT. It
+// joins the caller's transaction when ctx carries one.
+func (s *Service) UndoSale(ctx context.Context, auctionID, playerID, lotID bson.ObjectID) (Player, error) {
+	p, ok, err := s.repo.transition(ctx, auctionID, playerID, bson.D{{Key: "sale.lotId", Value: lotID}},
+		[]string{StatusSold}, StatusOnBlock, nil)
 	if err != nil {
 		return Player{}, apperr.Internal(err)
 	}

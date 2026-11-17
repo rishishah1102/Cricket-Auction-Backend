@@ -43,6 +43,7 @@ type PlayerOps interface {
 	Get(ctx context.Context, auctionID, playerID bson.ObjectID) (player.Player, error)
 	Queue(ctx context.Context, auctionID bson.ObjectID, status string) ([]player.QueueItem, error)
 	Transition(ctx context.Context, auctionID, playerID bson.ObjectID, from []string, to string, sale *player.Sale) (player.Player, error)
+	UndoSale(ctx context.Context, auctionID, playerID, lotID bson.ObjectID) (player.Player, error)
 	RequeueUnsold(ctx context.Context, auctionID bson.ObjectID) (int64, error)
 }
 

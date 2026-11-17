@@ -189,11 +189,18 @@ func (r *repo) markUndone(ctx context.Context, bidID bson.ObjectID) error {
 	return err
 }
 
-// countBids counts the lot's live bids.
-func (r *repo) countBids(ctx context.Context, lotID bson.ObjectID) (int64, error) {
+// latestBid returns the lot's newest live bid ({lotId, _id} index).
+func (r *repo) latestBid(ctx context.Context, lotID bson.ObjectID) (Bid, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, bidTimeout)
 	defer cancel()
-	return r.bids.CountDocuments(ctx, bson.D{{Key: "lotId", Value: lotID}, {Key: "undone", Value: false}})
+	var b Bid
+	err := r.bids.FindOne(ctx,
+		bson.D{{Key: "lotId", Value: lotID}, {Key: "undone", Value: false}},
+		options.FindOne().SetSort(bson.D{{Key: "_id", Value: -1}})).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return Bid{}, false, nil
+	}
+	return b, err == nil, err
 }
 
 // mediaState returns the auction's media state, or the defaults when none is stored.

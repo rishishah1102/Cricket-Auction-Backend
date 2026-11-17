@@ -197,10 +197,11 @@ func (r *repo) queue(ctx context.Context, auctionID bson.ObjectID, status string
 }
 
 // transition moves one player to status `to` while its status is in from.
-func (r *repo) transition(ctx context.Context, auctionID, id bson.ObjectID, from []string, to string, sale *Sale) (Player, bool, error) {
+func (r *repo) transition(ctx context.Context, auctionID, id bson.ObjectID, extra bson.D, from []string, to string, sale *Sale) (Player, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	f := idFilter(auctionID, id)
+	f = append(f, extra...)
 	f = append(f, bson.E{Key: "status", Value: bson.D{{Key: "$in", Value: from}}})
 	set := bson.D{{Key: "status", Value: to}, {Key: "updatedAt", Value: mongox.Now()}}
 	unset := to != StatusSold

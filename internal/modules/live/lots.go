@@ -295,7 +295,7 @@ const onlyLastSale = "Only the last sale can be undone here. Use Release on the 
 
 // lotDiverged reports that Mongo no longer holds the lot in the state the room
 // believes (an earlier op committed with an unknown result and the reload
-// after it failed too). It is INTERNAL on purpose: Handle then runs recover,
+// after it failed too, or a second room ran briefly during a deploy). It is INTERNAL on purpose: Handle then runs recover,
 // which reloads the room and, when the op's effect is already there, answers
 // with its normal event instead of an error the admin can never get past.
 func lotDiverged() error {
@@ -465,6 +465,16 @@ func (e *Engine) sold(ctx context.Context, p realtime.Peer, in *realtime.Inbound
 		if !ok {
 			return lotDiverged()
 		}
+		// The bids collection, not memory, is the truth: if another room
+		// (overlapping deploy) or an unknown write moved the lot's latest live
+		// bid, this room is behind and must not sell at its own top.
+		latest, ok, err := e.repo.latestBid(ctx, lot.ID)
+		if err != nil {
+			return apperr.Internal(err)
+		}
+		if !ok || latest.ID != top.BidID || latest.Amount != top.Amount || latest.TeamID != top.TeamID {
+			return lotDiverged()
+		}
 		if sold, err = e.d.Players.Transition(ctx, e.auctionID, lot.PlayerID,
 			[]string{player.StatusOnBlock}, player.StatusSold, &sale); err != nil {
 			return err
@@ -606,8 +616,7 @@ func (e *Engine) undoSale(ctx context.Context, p realtime.Peer, in *realtime.Inb
 			return apperr.Internal(errors.New("sold lot has no top or it disagrees with the room"))
 		}
 		sale = *lot.Top
-		if onBlock, err = e.d.Players.Transition(ctx, e.auctionID, lc.PlayerID,
-			[]string{player.StatusSold}, player.StatusOnBlock, nil); err != nil {
+		if onBlock, err = e.d.Players.UndoSale(ctx, e.auctionID, lc.PlayerID, lotID); err != nil {
 			if apperr.As(err).Code == apperr.ConflictCode {
 				return apperr.Conflict("This player was released after the sale, so there is nothing to undo.")
 			}
