@@ -154,7 +154,8 @@ func (e *Engine) bid(ctx context.Context, p realtime.Peer, in *realtime.Inbound)
 	return ev, false, nil
 }
 
-// undo retracts the lot's last live bid. It is allowed while paused.
+// undo retracts the lot's last live bid. It is allowed while paused. An
+// optional bidId pins the bid the admin meant to undo.
 func (e *Engine) undo(ctx context.Context, in *realtime.Inbound) ([]realtime.Event, error) {
 	lotID, err := bson.ObjectIDFromHex(in.LotID)
 	if err != nil {
@@ -168,6 +169,17 @@ func (e *Engine) undo(ctx context.Context, in *realtime.Inbound) ([]realtime.Eve
 		return nil, apperr.New(http.StatusConflict, apperr.NoBids, "There are no bids to undo.")
 	}
 	last := e.bids[n-1]
+	// bidId is the bid the admin saw on top. When it no longer is (a new bid
+	// landed, or a double press already undid it) nothing is undone.
+	if in.BidID != "" {
+		seen, err := parseID("bidId", in.BidID)
+		if err != nil {
+			return nil, err
+		}
+		if seen != last.ID {
+			return nil, apperr.Conflict("A new bid just came in.")
+		}
+	}
 	if err := e.repo.markUndone(ctx, last.ID); err != nil {
 		return nil, apperr.Internal(err)
 	}
