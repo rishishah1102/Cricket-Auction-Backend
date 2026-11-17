@@ -9,6 +9,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
@@ -37,11 +38,8 @@ func (r *repo) writeScores(ctx context.Context, roundID bson.ObjectID, teamIDs [
 }
 
 type teamTotals struct {
-	TeamID  bson.ObjectID `bson:"_id"`
-	Earned  int           `bson:"earned"`
-	Benched int           `bson:"benched"`
-	Total   int           `bson:"total"`
-	Rounds  []struct {
+	TeamID bson.ObjectID `bson:"_id"`
+	Rounds []struct {
 		RoundID bson.ObjectID `bson:"roundId"`
 		Number  int           `bson:"number"`
 		Earned  int           `bson:"earned"`
@@ -57,9 +55,6 @@ func (r *repo) teamTotals(ctx context.Context, auctionID bson.ObjectID) ([]teamT
 		{{Key: "$match", Value: bson.D{{Key: "auctionId", Value: auctionID}}}},
 		{{Key: "$group", Value: bson.D{
 			{Key: "_id", Value: "$teamId"},
-			{Key: "earned", Value: bson.D{{Key: "$sum", Value: "$earned"}}},
-			{Key: "benched", Value: bson.D{{Key: "$sum", Value: "$benched"}}},
-			{Key: "total", Value: bson.D{{Key: "$sum", Value: "$total"}}},
 			{Key: "rounds", Value: bson.D{{Key: "$push", Value: bson.D{
 				{Key: "roundId", Value: "$roundId"}, {Key: "number", Value: "$roundNumber"},
 				{Key: "earned", Value: "$earned"}, {Key: "benched", Value: "$benched"}, {Key: "total", Value: "$total"},
@@ -178,23 +173,40 @@ type PlayerStanding struct {
 
 // Standings ranks the teams by earned, then benched points.
 func (s *Service) Standings(ctx context.Context, auctionID bson.ObjectID) (Standings, error) {
-	if err := s.ensureFrozen(ctx, auctionID); err != nil {
-		return Standings{}, err
-	}
-	teams, err := s.teams.List(ctx, auctionID)
-	if err != nil {
-		return Standings{}, internalErr(err)
-	}
+	// One rounds read yields both the due set and the round list.
 	rounds, err := s.repo.listRounds(ctx, auctionID)
 	if err != nil {
 		return Standings{}, internalErr(err)
 	}
-	totals, err := s.repo.teamTotals(ctx, auctionID)
-	if err != nil {
-		return Standings{}, internalErr(err)
+	froze := false
+	now := mongox.Now()
+	for _, rd := range rounds {
+		if rd.FrozenAt != nil || now.Before(rd.LocksAt) {
+			continue
+		}
+		froze = true
+		if err := s.tx(ctx, bson.ObjectID{}, auctionID, func(ctx context.Context) error {
+			_, err := s.freezeRound(ctx, auctionID, rd.ID)
+			return err
+		}); err != nil {
+			return Standings{}, err
+		}
 	}
-	last, err := s.repo.lastSync(ctx, auctionID)
-	if err != nil {
+	if froze { // freezing may have flipped a round's stored status
+		if rounds, err = s.repo.listRounds(ctx, auctionID); err != nil {
+			return Standings{}, internalErr(err)
+		}
+	}
+	var (
+		teams  []team.Team
+		totals []teamTotals
+		last   *time.Time
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { teams, err = s.teams.List(gctx, auctionID); return })
+	g.Go(func() (err error) { totals, err = s.repo.teamTotals(gctx, auctionID); return })
+	g.Go(func() (err error) { last, err = s.repo.lastSync(gctx, auctionID); return })
+	if err := g.Wait(); err != nil {
 		return Standings{}, internalErr(err)
 	}
 	return buildStandings(teams, rounds, totals, last, mongox.Now()), nil

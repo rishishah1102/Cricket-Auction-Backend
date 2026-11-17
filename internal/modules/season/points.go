@@ -33,6 +33,8 @@ const (
 	maxPointNote  = 80
 	maxChanges    = 20
 
+	deletedPlayerName = "Deleted player"
+
 	activityPointsManual = activity.TypePointsManual
 )
 
@@ -181,7 +183,7 @@ func (r *repo) movePoints(ctx context.Context, fixtureID, roundID bson.ObjectID)
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	_, err := r.points.UpdateMany(ctx, bson.D{{Key: "fixtureId", Value: fixtureID}},
-		bson.D{{Key: "$set", Value: bson.D{{Key: "roundId", Value: roundID}}}})
+		bson.D{{Key: "$set", Value: bson.D{{Key: "roundId", Value: roundID}, {Key: "updatedAt", Value: mongox.Now()}}}})
 	return err
 }
 
@@ -203,14 +205,16 @@ func (r *repo) deleteCricbuzzRowsExcept(ctx context.Context, fixtureID bson.Obje
 	return err
 }
 
-func (r *repo) setFixtureScored(ctx context.Context, fixtureID bson.ObjectID, status, source string) error {
+func (r *repo) setFixtureScored(ctx context.Context, fixtureID bson.ObjectID, status, source string, firstScore bool) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	now := mongox.Now()
 	set := bson.D{{Key: "status", Value: status}, {Key: "source", Value: source}, {Key: "updatedAt", Value: now}}
 	upd := bson.D{{Key: "$set", Value: set}}
 	if status == FixtureScored {
-		set = append(set, bson.E{Key: "scoredAt", Value: now})
+		if firstScore { // later applies keep the first scoring time
+			set = append(set, bson.E{Key: "scoredAt", Value: now})
+		}
 		upd = bson.D{{Key: "$set", Value: set}}
 	} else {
 		upd = append(upd, bson.E{Key: "$unset", Value: bson.D{{Key: "scoredAt", Value: ""}}})
@@ -375,7 +379,17 @@ func (s *Service) applyTx(ctx context.Context, actorID bson.ObjectID, f Fixture,
 		return err
 	}
 	f = cur
+	rd, err := s.repo.getRound(ctx, f.AuctionID, f.RoundID)
+	if err != nil {
+		return err
+	}
 	now := mongox.Now()
+	if rd.FrozenAt == nil && !now.Before(rd.LocksAt) {
+		// The lock has passed: freeze first so points are scored on frozen XIs.
+		if _, err := s.freezeRound(ctx, f.AuctionID, rd.ID); err != nil {
+			return err
+		}
+	}
 	var ops []mongo.WriteModel
 	upsert := func(r PlayerPoints) {
 		bd := r.Breakdown
@@ -502,7 +516,7 @@ func (s *Service) applyTx(ctx context.Context, actorID bson.ObjectID, f Fixture,
 			source = SourceCricbuzz
 		}
 	}
-	if err := s.repo.setFixtureScored(ctx, f.ID, status, source); err != nil {
+	if err := s.repo.setFixtureScored(ctx, f.ID, status, source, f.ScoredAt == nil); err != nil {
 		return err
 	}
 	return s.recomputeRound(ctx, f.AuctionID, f.RoundID)
@@ -599,9 +613,26 @@ func (s *Service) SetManualPoints(ctx context.Context, actorID, auctionID, fixtu
 		if err != nil {
 			return err
 		}
-		for i, id := range ids {
+		var missing []bson.ObjectID
+		for _, id := range ids {
 			if _, ok := facts[id]; !ok {
-				fields[fmt.Sprintf("points.%d.playerId", i)] = "is not a player of this auction"
+				missing = append(missing, id)
+			}
+		}
+		if len(missing) > 0 {
+			// A deleted player's row may still be removed.
+			have := map[bson.ObjectID]bool{}
+			old, err := s.repo.fixtureRowsFor(ctx, fixtureID, missing)
+			if err != nil {
+				return err
+			}
+			for _, o := range old {
+				have[o.PlayerID] = true
+			}
+			for i, id := range ids {
+				if _, ok := facts[id]; !ok && !(vals[i] == nil && have[id]) {
+					fields[fmt.Sprintf("points.%d.playerId", i)] = "is not a player of this auction"
+				}
 			}
 		}
 		if len(fields) > 0 {
@@ -612,6 +643,9 @@ func (s *Service) SetManualPoints(ctx context.Context, actorID, auctionID, fixtu
 		names := make(map[bson.ObjectID]string, len(ids))
 		for i, id := range ids {
 			names[id] = facts[id].Name
+			if _, ok := facts[id]; !ok {
+				names[id] = deletedPlayerName
+			}
 			if vals[i] == nil {
 				dels = append(dels, id)
 				continue
@@ -640,14 +674,46 @@ func (s *Service) FixturePoints(ctx context.Context, auctionID, fixtureID bson.O
 	if err != nil {
 		return FixturePoints{}, internalErr(err)
 	}
+	// In a frozen round the credited team is the owner of the frozen XI or
+	// bench; otherwise the player's current team.
+	credited := map[bson.ObjectID]bson.ObjectID{}
+	rd, err := s.repo.getRound(ctx, auctionID, f.RoundID)
+	if err != nil {
+		return FixturePoints{}, internalErr(err)
+	}
+	frozen := rd.FrozenAt != nil
+	if frozen {
+		ls, err := s.repo.lineupsOfRound(ctx, f.RoundID)
+		if err != nil {
+			return FixturePoints{}, internalErr(err)
+		}
+		for _, l := range ls {
+			for _, id := range l.PlayerIDs {
+				credited[id] = l.TeamID
+			}
+			for _, id := range l.BenchIDs {
+				credited[id] = l.TeamID
+			}
+		}
+	}
 	out := make([]PointRow, 0, len(rows))
 	for _, r := range rows {
-		p := facts[r.PlayerID]
+		p, known := facts[r.PlayerID]
+		if !known {
+			p.Name = deletedPlayerName
+		}
+		tid := p.teamID()
+		if frozen {
+			tid = nil
+			if t, ok := credited[r.PlayerID]; ok {
+				tid = &t
+			}
+		}
 		if r.Breakdown.Details == nil {
 			r.Breakdown.Details = []string{}
 		}
 		out = append(out, PointRow{
-			PlayerID: r.PlayerID, Name: p.Name, Role: p.Role, TeamID: p.teamID(), Points: r.Points,
+			PlayerID: r.PlayerID, Name: p.Name, Role: p.Role, TeamID: tid, Points: r.Points,
 			Breakdown: r.Breakdown, Source: r.Source, Note: r.Note, UpdatedAt: r.UpdatedAt,
 		})
 	}

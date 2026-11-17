@@ -183,6 +183,17 @@ expect 200 '[.data.activity[] | select(.type == "points.manual")] | length >= 5'
 expect 200 '[.data.activity[] | select(.type == "points.manual")] | map(select(.data.count == 4 and (.data.changes | length) > 0)) | .[-1].data.changes | map(.name) | sort | join(",")' "Priyank Arya,Sahil Bhaskar,Surya Yadav,Tanay Thyagarajan"
 expect 200 '[.data.activity[] | select(.type == "points.manual")] | map(select(.data.count == 1 and .data.changes[0].to == null)) | length >= 1' true
 
+echo "== a new fixture reopens a scored round"
+req POST "/auctions/$AID/fixtures" "{\"roundId\":\"$R1\",\"title\":\"Match Four\",\"startsAt\":\"$(iso '+4 hours')\"}" "$TA"
+expect 201 .data.number 4
+F4="$(jq -r .data.id <<<"$LAST_BODY")"
+standings
+expect 200 '.data.rounds[0].status' locked
+req PUT "/auctions/$AID/fixtures/$F4/points" "{\"points\":[{\"playerId\":\"$U2\",\"points\":1}]}" "$TA"
+expect 200 .data.fixture.status scored
+standings
+expect 200 '.data.rounds[0].status' scored
+
 echo "== ties share a rank"
 req PUT "/auctions/$AID/fixtures/$F1/points" "{\"points\":[{\"playerId\":\"$C\",\"points\":50},{\"playerId\":\"$B2\",\"points\":20}]}" "$TA"
 expect 200 '.data.points | length' 5

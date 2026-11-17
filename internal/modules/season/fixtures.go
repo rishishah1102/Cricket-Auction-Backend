@@ -267,6 +267,11 @@ func (s *Service) createFixture(ctx context.Context, auctionID bson.ObjectID, in
 	if err := s.repo.insertFixture(ctx, f); err != nil {
 		return Fixture{}, internalErr(err)
 	}
+	if rd.Status == RoundScored { // a new unscored fixture reopens the round
+		if err := s.repo.setRoundStatus(ctx, rd.ID, RoundOpen); err != nil {
+			return Fixture{}, internalErr(err)
+		}
+	}
 	s.note(ctx, activityFixtureCreated, bson.M{"number": f.Number, "title": f.Title})
 	return f, nil
 }
