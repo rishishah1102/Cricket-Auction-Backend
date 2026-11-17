@@ -488,6 +488,7 @@ func (c *wconn) reader(conn *websocket.Conn, out chan struct{}) {
 		if *dump != "" {
 			dumpMu.Lock()
 			fmt.Fprintf(dumpW, `{"conn":%s,"msg":%s}`+"\n", strconv.Quote(c.name), data)
+			dumpW.Flush() // scripts that keep the client running read the file while it runs
 			dumpMu.Unlock()
 		}
 		recv := time.Now()

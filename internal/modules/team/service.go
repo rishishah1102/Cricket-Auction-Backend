@@ -59,6 +59,21 @@ type Service struct {
 	members  MemberStore
 	squads   SquadReader
 	media    *media.Validator
+	notifier LiveNotifier
+}
+
+// LiveNotifier is told when an auction's teams changed outside the live room.
+type LiveNotifier interface {
+	TeamsChanged(auctionID bson.ObjectID)
+}
+
+// SetNotifier sets the live-room notifier; nil restores the no-op default.
+func (s *Service) SetNotifier(n LiveNotifier) { s.notifier = n }
+
+func (s *Service) teamsChanged(auctionID bson.ObjectID) {
+	if s.notifier != nil {
+		s.notifier.TeamsChanged(auctionID)
+	}
 }
 
 // NewService builds the team service.
@@ -186,6 +201,7 @@ func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, 
 		return Team{}, wrapInternal(err)
 	}
 	s.record(ctx, auctionID, actorID, activity.TypeTeamCreated, bson.M{"teamId": t.ID, "name": t.Name})
+	s.teamsChanged(auctionID)
 	return t, nil
 }
 
@@ -280,6 +296,7 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, teamID bson.Ob
 		return Team{}, wrapInternal(err)
 	}
 	s.record(ctx, auctionID, actorID, activity.TypeTeamUpdated, bson.M{"teamId": t.ID, "name": t.Name})
+	s.teamsChanged(auctionID)
 	return t, nil
 }
 
@@ -319,6 +336,7 @@ func (s *Service) Delete(ctx context.Context, actorID, auctionID, teamID bson.Ob
 		return wrapInternal(err)
 	}
 	s.record(ctx, auctionID, actorID, activity.TypeTeamDeleted, bson.M{"teamId": teamID, "name": name})
+	s.teamsChanged(auctionID)
 	return nil
 }
 

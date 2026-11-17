@@ -187,6 +187,19 @@ func (e *Engine) Load(ctx context.Context) error {
 			return err
 		})
 	}
+	if !open && (a.Status == auction.StatusLive || a.Status == auction.StatusPaused) {
+		// Cannot happen through the transactional paths; report and leave
+		// it. Recovery never mutates the DB.
+		g.Go(func() error {
+			items, err := e.d.Players.Queue(gctx, e.auctionID, player.StatusOnBlock)
+			if err != nil {
+				e.log.Warn("onBlock check failed", zap.Error(err))
+			} else if len(items) > 0 {
+				e.log.Warn("players on the block without an open lot", zap.Int("count", len(items)))
+			}
+			return nil
+		})
+	}
 	if err := g.Wait(); err != nil {
 		return err
 	}

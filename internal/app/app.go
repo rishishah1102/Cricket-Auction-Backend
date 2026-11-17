@@ -154,6 +154,9 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 		live.NewAuthorizer(issuer, auctionMod.Members, userSvc),
 		realtime.Options{IdleAfter: cfg.LiveRoomIdle, Origins: cfg.CORSOrigins, Dev: cfg.IsDev()},
 	)
+	auctionMod.Members.SetNotifier(hub)
+	teamSvc.SetNotifier(hub)
+	playerSvc.SetNotifier(hub)
 	mongoCleanup := cleanup
 	cleanup = func(ctx context.Context) {
 		// Rooms announce server.restarting and close their sockets before
@@ -177,6 +180,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 			user.NewRoutes(userSvc, requireAuth, auth.UserID),
 			auctionMod,
 			team.NewRoutes(teamSvc, auctionMod.Scoped),
+			live.NewRoutes(hub, auctionMod.Scoped),
 			player.NewRoutes(playerSvc, auctionMod.Scoped),
 			workspace.NewRoutes(workspace.NewService(workspace.Deps{
 				Auctions: auctionMod.Service, Teams: teamSvc, Members: auctionMod.Members,

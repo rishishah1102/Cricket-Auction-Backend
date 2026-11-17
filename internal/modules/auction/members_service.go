@@ -25,6 +25,22 @@ type MembersService struct {
 	teams     TeamChecker
 	teamNames TeamNames
 	ensurer   MemberPlayerEnsurer
+	notifier  MemberNotifier
+}
+
+// MemberNotifier is told when a member's role or team changed or they were
+// removed, so a running live room can re-authorize their sockets.
+type MemberNotifier interface {
+	MemberChanged(auctionID, userID bson.ObjectID)
+}
+
+// SetNotifier sets the live-room notifier; nil restores the no-op default.
+func (s *MembersService) SetNotifier(n MemberNotifier) { s.notifier = n }
+
+func (s *MembersService) notify(auctionID bson.ObjectID, m Member) {
+	if s.notifier != nil && m.UserID != nil {
+		s.notifier.MemberChanged(auctionID, *m.UserID)
+	}
 }
 
 func newMembersService(d Deps, a *repo, m *membersRepo) *MembersService {
@@ -274,6 +290,7 @@ func (s *MembersService) Update(ctx context.Context, actorID, auctionID, memberI
 		s.act.RecordAs(ctx, s.users, auctionID, actorID, activity.TypeMemberRoleChanged,
 			bson.M{"email": out.Email, "from": string(oldRole), "to": string(out.Role)})
 	}
+	s.notify(auctionID, out)
 	return out, nil
 }
 
@@ -304,6 +321,7 @@ func (s *MembersService) Remove(ctx context.Context, actorID, auctionID, memberI
 		return wrapInternal(err)
 	}
 	s.act.RecordAs(ctx, s.users, auctionID, actorID, activity.TypeMemberRemoved, bson.M{"email": removed.Email})
+	s.notify(auctionID, removed)
 	return nil
 }
 

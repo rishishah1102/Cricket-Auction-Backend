@@ -62,7 +62,16 @@ type Service struct {
 	act      *activity.Repo
 	squad    SquadChanger
 	media    *media.Validator
+	notifier LiveNotifier
 }
+
+// LiveNotifier is told when a release changed team purses outside the live room.
+type LiveNotifier interface {
+	TeamsChanged(auctionID bson.ObjectID)
+}
+
+// SetNotifier sets the live-room notifier; nil restores the no-op default.
+func (s *Service) SetNotifier(n LiveNotifier) { s.notifier = n }
 
 // NewService builds the player service.
 func NewService(d Deps) *Service {
@@ -392,6 +401,9 @@ func (s *Service) Release(ctx context.Context, actorID, auctionID, playerID bson
 		return Player{}, apperr.As(err)
 	}
 	s.record(ctx, auctionID, actorID, activity.TypePlayerReleased, bson.M{"name": out.Name, "number": out.Number})
+	if s.notifier != nil {
+		s.notifier.TeamsChanged(auctionID)
+	}
 	return out, nil
 }
 
