@@ -21,6 +21,7 @@ type repo struct {
 	points   *mongo.Collection
 	scores   *mongo.Collection
 	players  *mongo.Collection
+	cards    *mongo.Collection
 }
 
 func newRepo(db *mongo.Database) *repo {
@@ -29,6 +30,7 @@ func newRepo(db *mongo.Database) *repo {
 		rounds: db.Collection(collRounds), fixtures: db.Collection(collFixtures),
 		lineups: db.Collection(collLineups), points: db.Collection(collPoints),
 		scores: db.Collection(collScores), players: db.Collection(collPlayers),
+		cards: db.Collection(collScorecards),
 	}
 }
 

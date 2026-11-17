@@ -150,6 +150,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	seasonSvc := season.NewService(client, db, auctionMod.Service, userSvc, activityRepo, cbClient.FixtureMode())
 	seasonSvc.BindLineups(playerSvc, teamSvc)
 	playerSvc.SetFreezer(seasonSvc)
+	seasonSvc.BindIngest(cbClient, cbMeter, playerSvc, cfg.Season.LeaseTTL)
 
 	var lkProjects []livekit.Project
 	if l := cfg.LiveKit; l.Configured() {

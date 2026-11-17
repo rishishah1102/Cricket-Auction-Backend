@@ -36,6 +36,11 @@ func Indexes() []mongox.IndexSpec {
 					bson.D{{Key: "userId", Value: bson.D{{Key: "$exists", Value: true}}}}),
 			},
 			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "nameLower", Value: 1}}},
+			{
+				Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "cricbuzzId", Value: 1}},
+				Options: options.Index().SetUnique(true).SetPartialFilterExpression(
+					bson.D{{Key: "cricbuzzId", Value: bson.D{{Key: "$gt", Value: 0}}}}),
+			},
 		},
 	}}
 }
@@ -307,4 +312,116 @@ func (r *repo) existingNames(ctx context.Context, auctionID bson.ObjectID, lower
 		out[d.NameLower] = true
 	}
 	return out, nil
+}
+
+// candidates returns every player of the auction with the matching fields
+// (index {auctionId, number}).
+func (r *repo) candidates(ctx context.Context, auctionID bson.ObjectID) ([]Candidate, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	cur, err := r.c.Find(ctx, bson.D{{Key: "auctionId", Value: auctionID}},
+		options.Find().SetSort(bson.D{{Key: "number", Value: 1}}).SetProjection(bson.D{
+			{Key: "name", Value: 1}, {Key: "cricbuzzName", Value: 1}, {Key: "realTeam", Value: 1},
+			{Key: "role", Value: 1}, {Key: "cricbuzzId", Value: 1},
+		}))
+	if err != nil {
+		return nil, err
+	}
+	out := []Candidate{}
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// cricbuzzHolders returns the players (other than except) that hold one of
+// the given Cricbuzz ids, as id -> name (index {auctionId, cricbuzzId}).
+func (r *repo) cricbuzzHolders(ctx context.Context, auctionID bson.ObjectID, ids []int, except []bson.ObjectID) (map[int]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	f := bson.D{{Key: "auctionId", Value: auctionID}, {Key: "cricbuzzId", Value: bson.D{{Key: "$in", Value: ids}}}}
+	if len(except) > 0 {
+		f = append(f, bson.E{Key: "_id", Value: bson.D{{Key: "$nin", Value: except}}})
+	}
+	cur, err := r.c.Find(ctx, f, options.Find().SetProjection(bson.D{{Key: "name", Value: 1}, {Key: "cricbuzzId", Value: 1}}))
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		Name       string `bson:"name"`
+		CricbuzzID int    `bson:"cricbuzzId"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return nil, err
+	}
+	out := make(map[int]string, len(rows))
+	for _, x := range rows {
+		out[x.CricbuzzID] = x.Name
+	}
+	return out, nil
+}
+
+// setCricbuzzIDs stores the ids in one ordered bulk write: it first zeroes
+// every given player's id (so ids can move between players of the batch),
+// then sets each one. The version is not bumped (a mapping is not a profile
+// edit, so open edit forms do not go stale). false when a player is missing.
+func (r *repo) setCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, keys []bson.ObjectID, ids map[bson.ObjectID]int) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	now := mongox.Now()
+	ops := make([]mongo.WriteModel, 0, len(keys)+1)
+	ops = append(ops, mongo.NewUpdateManyModel().
+		SetFilter(bson.D{{Key: "auctionId", Value: auctionID}, {Key: "_id", Value: bson.D{{Key: "$in", Value: keys}}}}).
+		SetUpdate(bson.D{{Key: "$set", Value: bson.D{{Key: "cricbuzzId", Value: 0}}}}))
+	for _, k := range keys {
+		ops = append(ops, mongo.NewUpdateOneModel().SetFilter(idFilter(auctionID, k)).SetUpdate(bson.D{
+			{Key: "$set", Value: bson.D{{Key: "cricbuzzId", Value: ids[k]}, {Key: "updatedAt", Value: now}}},
+		}))
+	}
+	res, err := r.c.BulkWrite(ctx, ops, options.BulkWrite().SetOrdered(true))
+	if err != nil {
+		return false, err
+	}
+	return res.MatchedCount == int64(2*len(keys)), nil
+}
+
+// setCricbuzzNames stores Cricbuzz names in one bulk write (no version
+// bump); false when a player is missing.
+func (r *repo) setCricbuzzNames(ctx context.Context, auctionID bson.ObjectID, names map[bson.ObjectID]string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	now := mongox.Now()
+	ops := make([]mongo.WriteModel, 0, len(names))
+	for id, n := range names {
+		ops = append(ops, mongo.NewUpdateOneModel().SetFilter(idFilter(auctionID, id)).SetUpdate(bson.D{
+			{Key: "$set", Value: bson.D{{Key: "cricbuzzName", Value: n}, {Key: "updatedAt", Value: now}}},
+		}))
+	}
+	res, err := r.c.BulkWrite(ctx, ops)
+	if err != nil {
+		return false, err
+	}
+	return res.MatchedCount == int64(len(names)), nil
+}
+
+// claimCricbuzzIDs sets ids only on players that have none, in one bulk
+// write without a version bump. It returns how many players matched; the
+// unique index reports an id another player holds as a duplicate key.
+func (r *repo) claimCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, ids map[bson.ObjectID]int) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	now := mongox.Now()
+	ops := make([]mongo.WriteModel, 0, len(ids))
+	for id, v := range ids {
+		f := idFilter(auctionID, id)
+		f = append(f, bson.E{Key: "cricbuzzId", Value: bson.D{{Key: "$in", Value: bson.A{0, nil}}}})
+		ops = append(ops, mongo.NewUpdateOneModel().SetFilter(f).SetUpdate(bson.D{
+			{Key: "$set", Value: bson.D{{Key: "cricbuzzId", Value: v}, {Key: "updatedAt", Value: now}}},
+		}))
+	}
+	res, err := r.c.BulkWrite(ctx, ops, options.BulkWrite().SetOrdered(false))
+	if err != nil {
+		return 0, err
+	}
+	return res.MatchedCount, nil
 }

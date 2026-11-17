@@ -18,8 +18,9 @@ const (
 	collPoints   = "player_points" // owned by the scoring task
 	collScores   = "team_round_scores"
 
-	collUsage = "cricbuzz_usage"
-	collCache = "cricbuzz_cache"
+	collUsage      = "cricbuzz_usage"
+	collCache      = "cricbuzz_cache"
+	collScorecards = "cricbuzz_scorecards"
 )
 
 const (
@@ -122,6 +123,26 @@ type UnmatchedName struct {
 	Reason     string          `bson:"reason" json:"reason"` // unmatched|ambiguous|conflict
 	Points     int             `bson:"points" json:"points"`
 	Candidates []bson.ObjectID `bson:"candidates,omitempty" json:"candidates,omitempty"`
+	// CandidateNames are the names of Candidates, in the same order.
+	CandidateNames []string `bson:"candidateNames,omitempty" json:"candidateNames,omitempty"`
+}
+
+// Unmatched reasons.
+const (
+	ReasonUnmatched = "unmatched"
+	ReasonAmbiguous = "ambiguous"
+	ReasonConflict  = "conflict"
+)
+
+// scorecardDoc is one cached scorecard, shared by every auction. _id is the
+// match id (an int), or "fixture:<id>" in fixture mode so recorded cards
+// never mix with real ones.
+type scorecardDoc struct {
+	ID        any                `bson:"_id"`
+	Card      cricbuzz.Scorecard `bson:"card"`
+	Complete  bool               `bson:"complete"`
+	Hash      string             `bson:"hash"`
+	FetchedAt time.Time          `bson:"fetchedAt"`
 }
 
 // Fixture is one real match inside a round.
@@ -145,6 +166,7 @@ type Fixture struct {
 	SyncNote        string          `bson:"syncNote,omitempty" json:"syncNote"`
 	Unmatched       []UnmatchedName `bson:"unmatched,omitempty" json:"unmatched"`
 	Lease           *Lease          `bson:"lease,omitempty" json:"-"`
+	PointsRev       int64           `bson:"pointsRev" json:"-"` // bumped by every points write of this fixture
 	CreatedAt       time.Time       `bson:"createdAt" json:"createdAt"`
 	UpdatedAt       time.Time       `bson:"updatedAt" json:"updatedAt"`
 }

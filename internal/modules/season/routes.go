@@ -50,6 +50,8 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.DELETE("/fixtures/:fixtureId", admin, fantasy, httpx.H(r.h.deleteFixture))
 	s.PUT("/fixtures/:fixtureId/points", admin, fantasy, httpx.H(r.h.putPoints))
 	s.GET("/fixtures/:fixtureId/points", fantasy, httpx.H(r.h.getPoints))
+	s.POST("/fixtures/:fixtureId/points/cricbuzz", admin, fantasy, httpx.H(r.h.cricbuzzPoints))
+	s.PUT("/cricbuzz/mappings", admin, fantasy, httpx.H(r.h.putMappings))
 	s.GET("/standings", fantasy, httpx.H(r.h.standings))
 	s.GET("/standings/players", fantasy, httpx.H(r.h.playerStandings))
 }

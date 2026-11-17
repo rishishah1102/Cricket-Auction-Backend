@@ -55,6 +55,7 @@ const (
 	MappingConflict  = "MAPPING_CONFLICT"
 	QuotaExhausted   = "QUOTA_EXHAUSTED"
 	NotConfigured    = "NOT_CONFIGURED"
+	PreviewStale     = "PREVIEW_STALE"
 )
 
 // Error is an API error. Cause is logged, never sent to the client.

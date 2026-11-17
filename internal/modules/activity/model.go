@@ -32,14 +32,17 @@ const (
 	TypeLotUnsold         = "lot.unsold"
 	TypeLotSaleUndone     = "lot.sale_undone"
 
-	TypeRoundCreated   = "round.created"
-	TypeRoundUpdated   = "round.updated"
-	TypeRoundDeleted   = "round.deleted"
-	TypeFixtureCreated = "fixture.created"
-	TypeFixtureUpdated = "fixture.updated"
-	TypeFixtureDeleted = "fixture.deleted"
-	TypeLineupSaved    = "lineup.saved"
-	TypePointsManual   = "points.manual"
+	TypeRoundCreated    = "round.created"
+	TypeRoundUpdated    = "round.updated"
+	TypeRoundDeleted    = "round.deleted"
+	TypeFixtureCreated  = "fixture.created"
+	TypeFixtureUpdated  = "fixture.updated"
+	TypeFixtureDeleted  = "fixture.deleted"
+	TypeLineupSaved     = "lineup.saved"
+	TypePointsManual    = "points.manual"
+	TypePointsSynced    = "points.synced"
+	TypePointsCorrected = "points.corrected"
+	TypeCricbuzzMapped  = "cricbuzz.mapped"
 )
 
 // Entry is one activity record.
