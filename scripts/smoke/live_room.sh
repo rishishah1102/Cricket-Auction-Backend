@@ -81,7 +81,7 @@ send V {"t":"react","emoji":"💩"}
 none A react 700
 
 log live ops answer NOT_LIVE until Task 3
-send O1 {"t":"bid","ref":"b1","lotId":"x","amount":0.2}
+send O1 {"t":"bid","ref":"b1","lotId":"0123456789abcdef01234567","amount":0.2}
 expect O1 ack ref=b1 ok=false error.code=NOT_LIVE
 
 log a well-formed command with a bad field is acked VALIDATION_FAILED; the socket stays open
