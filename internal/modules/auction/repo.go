@@ -177,13 +177,17 @@ func (r *repo) setLiveState(ctx context.Context, id bson.ObjectID, ls LiveState)
 	return nil
 }
 
-// touch bumps updatedAt. Used inside transactions to serialise concurrent
-// membership changes on one auction (write-write conflict on this document).
+// touch writes the auction document so concurrent transactions on one
+// auction conflict and retry. It always changes a counter: a $set of an equal
+// updatedAt (two writers in the same millisecond) would be a no-op write and
+// would not conflict.
 func (r *repo) touch(ctx context.Context, id bson.ObjectID) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	res, err := r.c.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}},
-		bson.D{{Key: "$set", Value: bson.D{{Key: "updatedAt", Value: mongox.Now()}}}})
+	res, err := r.c.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{
+		{Key: "$set", Value: bson.D{{Key: "updatedAt", Value: mongox.Now()}}},
+		{Key: "$inc", Value: bson.D{{Key: "touchSeq", Value: 1}}},
+	})
 	if err != nil {
 		return err
 	}
