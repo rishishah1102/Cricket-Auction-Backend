@@ -152,7 +152,9 @@ func (r *room) run() {
 					delete(r.changed, u)
 				}
 			}
-			r.h.Tick(r.ctx, now, r.inCallN)
+			for _, e := range r.h.Tick(r.ctx, now, r.inCallN) {
+				r.broadcast(e.T, e.Data)
+			}
 			if len(r.clients) == 0 && now.Sub(r.emptySince) >= r.hub.opts.IdleAfter {
 				r.h.Close(r.ctx)
 				return

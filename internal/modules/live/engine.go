@@ -94,6 +94,10 @@ type Engine struct {
 	acts         []activity.Item
 	topDirty     bool // lots.top of the open lot is behind e.lot.Top
 	bidSinceTick bool // a bid or undo arrived since the last tick
+	// stale: an op's result was unknown and the reload after it failed, so
+	// memory may be behind Mongo. Ops and ticks reload first; ops are refused
+	// with BUSY until that succeeds.
+	stale bool
 	// reopened is the lot the last undoSale reopened, so a repeated undoSale
 	// of it acks as a duplicate. Lot ids are unique, so a stale value can only
 	// match while that same lot is open again.
@@ -484,8 +488,18 @@ func (e *Engine) mediaNotice(ctx context.Context) []realtime.Event {
 // Tick runs on the room's housekeeping ticker. inCall is the number of
 // distinct users in the call; their time is accumulated and written once a
 // minute (whole minutes only, the remainder is kept). No write happens while
-// nobody is in a call.
-func (e *Engine) Tick(ctx context.Context, now time.Time, inCall int) {
+// nobody is in a call. A stale room retries its reload first and, once it
+// succeeds, tells clients to resync.
+func (e *Engine) Tick(ctx context.Context, now time.Time, inCall int) []realtime.Event {
+	var ev []realtime.Event
+	if e.stale {
+		if !e.refresh(ctx) {
+			e.flushActivity(ctx)
+			e.meter(ctx, now, inCall)
+			return nil
+		}
+		ev = []realtime.Event{{T: EvResync, Data: struct{}{}}}
+	}
 	if e.bidSinceTick {
 		e.bidSinceTick = false // debounce: flush once bidding pauses for a tick
 	} else {
@@ -493,6 +507,7 @@ func (e *Engine) Tick(ctx context.Context, now time.Time, inCall int) {
 	}
 	e.flushActivity(ctx)
 	e.meter(ctx, now, inCall)
+	return ev
 }
 
 // meter adds elapsed x inCall to the tally. While anyone is in the call it

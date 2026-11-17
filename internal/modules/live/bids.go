@@ -192,7 +192,7 @@ func (e *Engine) recoverBid(ctx context.Context, bidID bson.ObjectID, pre opStat
 	rctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
 	defer cancel()
 	if err := e.Load(rctx); err != nil {
-		e.log.Warn("reload after failed bid", zap.Error(err))
+		e.markStale(err)
 		return nil, false, opErr
 	}
 	post := e.stateOf()

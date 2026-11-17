@@ -126,7 +126,8 @@ type Handler interface {
 	Snapshot(p Peer) any
 	Handle(ctx context.Context, p Peer, in *Inbound) (ev []Event, dup bool, err error)
 	Notice(ctx context.Context, n Notice) []Event
-	Tick(ctx context.Context, now time.Time, inCall int)
+	// Tick runs on the room's ticker; its events are broadcast.
+	Tick(ctx context.Context, now time.Time, inCall int) []Event
 	Close(ctx context.Context)
 }
 

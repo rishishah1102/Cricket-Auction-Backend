@@ -88,14 +88,44 @@ type roundData struct {
 	Count int64 `json:"count"`
 }
 
-// Handle runs a bid, admin or call message. Calls arrive in a later task;
-// until then they answer NOT_LIVE.
+// Handle runs a bid or admin message (the room routes only those here).
+// While the room is stale it first reloads; if that fails the message is
+// refused with BUSY and nothing else happens. A successful reload prepends a
+// resync event, so clients drop the state they got from the stale room.
 func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbound) ([]realtime.Event, bool, error) {
+	if e.stale {
+		if !e.refresh(ctx) {
+			return nil, false, apperr.New(http.StatusServiceUnavailable, apperr.Busy, "Reconnecting to the database. Try again.")
+		}
+		ev, dup, err := e.handle(ctx, p, in)
+		return append([]realtime.Event{{T: EvResync, Data: struct{}{}}}, ev...), dup, err
+	}
+	return e.handle(ctx, p, in)
+}
+
+// refresh reloads a stale room and clears the flag on success.
+func (e *Engine) refresh(ctx context.Context) bool {
+	rctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
+	defer cancel()
+	if err := e.Load(rctx); err != nil {
+		e.log.Warn("reload of stale room failed", zap.Error(err))
+		return false
+	}
+	e.stale = false
+	e.log.Info("stale room reloaded")
+	return true
+}
+
+// markStale records that an op's outcome is unknown and the reload that would
+// have settled it failed: memory may be behind Mongo.
+func (e *Engine) markStale(err error) {
+	e.stale = true
+	e.log.Error("room state may be behind the database; refusing ops until a reload succeeds", zap.Error(err))
+}
+
+func (e *Engine) handle(ctx context.Context, p realtime.Peer, in *realtime.Inbound) ([]realtime.Event, bool, error) {
 	if in.T == realtime.TBid {
 		return e.bid(ctx, p, in)
-	}
-	if in.T != realtime.TAdmin {
-		return nil, false, apperr.New(http.StatusConflict, apperr.NotLive, "The auction is not live.")
 	}
 	if p.Role != realtime.RoleAdmin {
 		return nil, false, apperr.Forbidden()
@@ -305,7 +335,7 @@ func (e *Engine) recover(ctx context.Context, p realtime.Peer, in *realtime.Inbo
 	rctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
 	defer cancel()
 	if err := e.Load(rctx); err != nil {
-		e.log.Warn("reload after failed op", zap.Error(err))
+		e.markStale(err)
 		return nil, false, opErr
 	}
 	post := e.stateOf()
