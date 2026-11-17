@@ -298,9 +298,6 @@ func (s *Service) updateFixture(ctx context.Context, auctionID, fixtureID bson.O
 		return Fixture{}, internalErr(err)
 	}
 	moving := p.RoundID != nil && *p.RoundID != f.RoundID
-	if f.Status == FixtureScored && moving {
-		return Fixture{}, apperr.Conflict("This fixture is scored. Moving scored fixtures is not available yet.")
-	}
 	if f.Status == FixtureScored && p.CricbuzzMatchID != nil && *p.CricbuzzMatchID != f.CricbuzzMatchID {
 		return Fixture{}, apperr.Conflict("This fixture is scored; its Cricbuzz match can't change.")
 	}
@@ -380,8 +377,10 @@ func (s *Service) updateFixture(ctx context.Context, auctionID, fixtureID bson.O
 		return Fixture{}, internalErr(err)
 	}
 	if moving {
-		// Both rounds' derived scores change; unreachable until scored
-		// fixtures may move, but keeps the rule in one place.
+		// Both rounds' derived scores change.
+		if err := s.repo.movePoints(ctx, fixtureID, updated.RoundID); err != nil {
+			return Fixture{}, internalErr(err)
+		}
 		for _, id := range []bson.ObjectID{f.RoundID, updated.RoundID} {
 			if err := s.recomputeRound(ctx, auctionID, id); err != nil {
 				return Fixture{}, internalErr(err)

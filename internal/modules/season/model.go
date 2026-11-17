@@ -16,6 +16,7 @@ const (
 	collFixtures = "fixtures"
 	collLineups  = "lineups"       // owned by the lineup task
 	collPoints   = "player_points" // owned by the scoring task
+	collScores   = "team_round_scores"
 
 	collUsage = "cricbuzz_usage"
 	collCache = "cricbuzz_cache"
@@ -146,4 +147,17 @@ type Fixture struct {
 	Lease           *Lease          `bson:"lease,omitempty" json:"-"`
 	CreatedAt       time.Time       `bson:"createdAt" json:"createdAt"`
 	UpdatedAt       time.Time       `bson:"updatedAt" json:"updatedAt"`
+}
+
+// TeamRoundScore is one team's score for one round, derived from the points.
+type TeamRoundScore struct {
+	ID          bson.ObjectID `bson:"_id,omitempty"`
+	AuctionID   bson.ObjectID `bson:"auctionId"`
+	RoundID     bson.ObjectID `bson:"roundId"`
+	TeamID      bson.ObjectID `bson:"teamId"`
+	RoundNumber int           `bson:"roundNumber"`
+	Earned      int           `bson:"earned"`
+	Benched     int           `bson:"benched"`
+	Total       int           `bson:"total"`
+	UpdatedAt   time.Time     `bson:"updatedAt"`
 }

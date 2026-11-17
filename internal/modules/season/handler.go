@@ -2,9 +2,11 @@ package season
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -324,5 +326,85 @@ func (h *handler) usage(c *gin.Context) error {
 		return apperr.Internal(err)
 	}
 	respond.OK(c, u)
+	return nil
+}
+
+type pointsBody struct {
+	Points []struct {
+		PlayerID string          `json:"playerId"`
+		Points   json.RawMessage `json:"points"`
+		Note     string          `json:"note"`
+	} `json:"points"`
+}
+
+func (h *handler) putPoints(c *gin.Context) error {
+	fid, err := pathID(c, "fixtureId", "fixture")
+	if err != nil {
+		return err
+	}
+	var b pointsBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	in := make([]PointInput, len(b.Points))
+	for i, p := range b.Points {
+		in[i] = PointInput{PlayerID: p.PlayerID, Points: p.Points, Note: p.Note}
+	}
+	ctx := c.Request.Context()
+	if err := h.svc.SetManualPoints(ctx, auth.UserID(c), auction.AuctionID(c), fid, in); err != nil {
+		return err
+	}
+	fp, err := h.svc.FixturePoints(ctx, auction.AuctionID(c), fid)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, fp)
+	return nil
+}
+
+func (h *handler) getPoints(c *gin.Context) error {
+	fid, err := pathID(c, "fixtureId", "fixture")
+	if err != nil {
+		return err
+	}
+	fp, err := h.svc.FixturePoints(c.Request.Context(), auction.AuctionID(c), fid)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, fp)
+	return nil
+}
+
+func (h *handler) standings(c *gin.Context) error {
+	st, err := h.svc.Standings(c.Request.Context(), auction.AuctionID(c))
+	if err != nil {
+		return err
+	}
+	respond.OK(c, st)
+	return nil
+}
+
+func (h *handler) playerStandings(c *gin.Context) error {
+	var teamID *bson.ObjectID
+	if q := c.Query("teamId"); q != "" {
+		id, err := bodyID(q, "teamId")
+		if err != nil {
+			return err
+		}
+		teamID = &id
+	}
+	limit := 0
+	if q := c.Query("limit"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 {
+			return apperr.Validation(map[string]string{"limit": "must be a positive whole number"})
+		}
+		limit = n
+	}
+	rows, err := h.svc.PlayerStandings(c.Request.Context(), auction.AuctionID(c), teamID, limit)
+	if err != nil {
+		return err
+	}
+	respond.List(c, rows, "")
 	return nil
 }

@@ -218,6 +218,19 @@ func (r *repo) bumpRev(ctx context.Context, roundID bson.ObjectID) error {
 	return err
 }
 
+// lineupsOfRound returns every team's lineup doc of one round.
+func (r *repo) lineupsOfRound(ctx context.Context, roundID bson.ObjectID) ([]Lineup, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	cur, err := r.lineups.Find(ctx, bson.D{{Key: "roundId", Value: roundID}})
+	if err != nil {
+		return nil, err
+	}
+	var out []Lineup
+	err = cur.All(ctx, &out)
+	return out, err
+}
+
 // lineupsUpTo returns the auction's lineups of rounds 1..n, newest round first.
 func (r *repo) lineupsUpTo(ctx context.Context, auctionID bson.ObjectID, n int) ([]Lineup, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
@@ -383,6 +396,10 @@ func (s *Service) freezeRound(ctx context.Context, auctionID, roundID bson.Objec
 		if _, err := s.repo.upsertLineup(ctx, auctionID, rd.ID, t.ID, rd.Number, set, bson.ObjectID{}); err != nil {
 			return false, err
 		}
+	}
+	// Squads may have traded since points were entered; rescore on the frozen XIs.
+	if err := s.recomputeRound(ctx, auctionID, rd.ID); err != nil {
+		return false, err
 	}
 	return true, nil
 }

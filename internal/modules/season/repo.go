@@ -19,6 +19,8 @@ type repo struct {
 	fixtures *mongo.Collection
 	lineups  *mongo.Collection
 	points   *mongo.Collection
+	scores   *mongo.Collection
+	players  *mongo.Collection
 }
 
 func newRepo(db *mongo.Database) *repo {
@@ -26,6 +28,7 @@ func newRepo(db *mongo.Database) *repo {
 		db: db, cache: db.Collection(collCache),
 		rounds: db.Collection(collRounds), fixtures: db.Collection(collFixtures),
 		lineups: db.Collection(collLineups), points: db.Collection(collPoints),
+		scores: db.Collection(collScores), players: db.Collection(collPlayers),
 	}
 }
 
@@ -40,6 +43,15 @@ func Indexes() []mongox.IndexSpec {
 		{Collection: collLineups, Models: []mongo.IndexModel{
 			{Keys: bson.D{{Key: "roundId", Value: 1}, {Key: "teamId", Value: 1}}, Options: options.Index().SetUnique(true)},
 			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "teamId", Value: 1}, {Key: "roundNumber", Value: -1}}},
+		}},
+		{Collection: collPoints, Models: []mongo.IndexModel{
+			{Keys: bson.D{{Key: "fixtureId", Value: 1}, {Key: "playerId", Value: 1}}, Options: options.Index().SetUnique(true)},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "playerId", Value: 1}}},
+			{Keys: bson.D{{Key: "roundId", Value: 1}, {Key: "playerId", Value: 1}}},
+		}},
+		{Collection: collScores, Models: []mongo.IndexModel{
+			{Keys: bson.D{{Key: "roundId", Value: 1}, {Key: "teamId", Value: 1}}, Options: options.Index().SetUnique(true)},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "teamId", Value: 1}}},
 		}},
 		{Collection: collFixtures, Models: []mongo.IndexModel{
 			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "number", Value: 1}}, Options: options.Index().SetUnique(true)},
@@ -64,7 +76,7 @@ func NewCascade(db *mongo.Database) *Cascade { return &Cascade{db: db} }
 func (c *Cascade) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
-	for _, name := range []string{collRounds, collFixtures, collLineups, collPoints} {
+	for _, name := range []string{collRounds, collFixtures, collLineups, collPoints, collScores} {
 		if _, err := c.db.Collection(name).DeleteMany(ctx, bson.D{{Key: "auctionId", Value: auctionID}}); err != nil {
 			return err
 		}

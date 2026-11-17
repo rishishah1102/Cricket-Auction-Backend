@@ -93,12 +93,6 @@ func (s *Service) tx(ctx context.Context, actorID, auctionID bson.ObjectID, fn f
 	return nil
 }
 
-// recomputeRound refreshes a round's scores after its fixtures changed.
-// The scoring task replaces this body; until then there is nothing derived.
-func (s *Service) recomputeRound(ctx context.Context, auctionID, roundID bson.ObjectID) error {
-	return nil
-}
-
 func normTime(t time.Time) time.Time { return t.UTC().Truncate(time.Millisecond) }
 
 func internalErr(err error) error {
@@ -227,6 +221,9 @@ func (r *repo) updateRound(ctx context.Context, auctionID, roundID bson.ObjectID
 func (r *repo) deleteRound(ctx context.Context, auctionID, roundID bson.ObjectID) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
+	if _, err := r.scores.DeleteMany(ctx, bson.D{{Key: "roundId", Value: roundID}}); err != nil {
+		return err
+	}
 	res, err := r.rounds.DeleteOne(ctx, bson.D{{Key: "_id", Value: roundID}, {Key: "auctionId", Value: auctionID}})
 	if err != nil {
 		return err
