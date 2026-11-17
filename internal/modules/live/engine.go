@@ -32,9 +32,10 @@ type AuctionOps interface {
 	IncCounts(ctx context.Context, auctionID bson.ObjectID, deltas map[string]int) error
 }
 
-// TeamLister lists an auction's teams.
-type TeamLister interface {
+// TeamOps lists an auction's teams and books players into or out of squads.
+type TeamOps interface {
 	List(ctx context.Context, auctionID bson.ObjectID) ([]team.Team, error)
+	ApplySquadChange(ctx context.Context, auctionID, teamID bson.ObjectID, spentDelta money.Cr, role cricket.Role, overseas bool, sign int) error
 }
 
 // PlayerOps reads players and moves them through the lot lifecycle.
@@ -50,7 +51,7 @@ type PlayerOps interface {
 type EngineDeps struct {
 	DB       *mongo.Database
 	Auctions AuctionOps
-	Teams    TeamLister
+	Teams    TeamOps
 	Players  PlayerOps
 	Activity *activity.Repo
 	Log      *zap.Logger
@@ -90,6 +91,10 @@ type Engine struct {
 	acts         []activity.Item
 	topDirty     bool // lots.top of the open lot is behind e.lot.Top
 	bidSinceTick bool // a bid or undo arrived since the last tick
+	// reopened is the lot the last undoSale reopened, so a repeated undoSale
+	// of it acks as a duplicate. Lot ids are unique, so a stale value can only
+	// match while that same lot is open again.
+	reopened bson.ObjectID
 }
 
 var _ realtime.Handler = (*Engine)(nil)
@@ -319,12 +324,15 @@ func (e *Engine) round() string {
 	return RoundMain
 }
 
+func (e *Engine) snapTeam(t *team.Team) SnapTeam {
+	return SnapTeam{ID: t.ID, Name: t.Name, ShortCode: t.ShortCode, Color: t.Color, LogoURL: t.LogoURL,
+		Purse: t.Purse, Squad: t.Squad, MaxBid: MaxBid(e.auction.Rules, *t)}
+}
+
 func (e *Engine) snapTeams() []SnapTeam {
 	out := make([]SnapTeam, len(e.teams))
 	for i := range e.teams {
-		t := &e.teams[i]
-		out[i] = SnapTeam{ID: t.ID, Name: t.Name, ShortCode: t.ShortCode, Color: t.Color, LogoURL: t.LogoURL,
-			Purse: t.Purse, Squad: t.Squad, MaxBid: MaxBid(e.auction.Rules, *t)}
+		out[i] = e.snapTeam(&e.teams[i])
 	}
 	return out
 }
@@ -376,8 +384,38 @@ func (e *Engine) Snapshot(p realtime.Peer) any {
 	}
 }
 
-// Notice reacts to a change made outside the room.
-func (e *Engine) Notice(context.Context, realtime.Notice) []realtime.Event { return nil }
+// EvTeamsUpdated carries every team after a change made outside the room.
+const EvTeamsUpdated = "teams.updated"
+
+type teamsData struct {
+	Teams []SnapTeam `json:"teams"`
+}
+
+// Notice reacts to a change made outside the room. A "teams" notice (a REST
+// team edit or player release while live) reloads the teams, so purse, squad
+// and maxBid are current for the next bid, and pushes them to every client.
+// The sold count is refreshed too, since a release lowers it.
+func (e *Engine) Notice(ctx context.Context, n realtime.Notice) []realtime.Event {
+	if n.Kind != realtime.NoticeTeams {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
+	defer cancel()
+	var (
+		teams []team.Team
+		a     auction.Auction
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) { teams, err = e.d.Teams.List(gctx, e.auctionID); return err })
+	g.Go(func() (err error) { a, err = e.d.Auctions.Get(gctx, e.auctionID); return err })
+	if err := g.Wait(); err != nil {
+		e.log.Warn("team reload on notice failed; using cached teams", zap.Error(err))
+		return nil
+	}
+	e.teams = teams
+	e.auction.Counts = a.Counts
+	return []realtime.Event{{T: EvTeamsUpdated, Data: teamsData{Teams: e.snapTeams()}}}
+}
 
 // Tick runs on the room's housekeeping ticker.
 func (e *Engine) Tick(ctx context.Context, _ time.Time, _ int) {

@@ -59,8 +59,11 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
+// expectWait bounds each `expect`: 3 s, or WS_EXPECT_MS (or -wait MS) for
+// scenarios with slow ops, such as transactions against a remote Atlas.
+var expectWait = 3 * time.Second
+
 const (
-	expectWait   = 3 * time.Second
 	snapshotWait = 5 * time.Second // a cold room loads from Mongo first
 	closedWait   = 5 * time.Second
 )
@@ -70,6 +73,7 @@ var (
 	dump   = flag.String("dump", "", "write every received message as a JSON line to FILE")
 	origin = flag.String("origin", "", "Origin header to send")
 	mint   = flag.String("mint-expired", "", "print an HS256 token for USER_ID that expired 1 minute ago and exit")
+	waitMS = flag.Int("wait", 0, "expect wait in ms (default 3000, or $WS_EXPECT_MS)")
 
 	passed, failed int
 	vars           = map[string]string{}
@@ -140,6 +144,12 @@ func expand(s string) string {
 
 func main() {
 	flag.Parse()
+	if ms, err := strconv.Atoi(os.Getenv("WS_EXPECT_MS")); err == nil && ms > 0 {
+		expectWait = time.Duration(ms) * time.Millisecond
+	}
+	if *waitMS > 0 {
+		expectWait = time.Duration(*waitMS) * time.Millisecond
+	}
 	if *mint != "" {
 		mintExpired(*mint)
 		return
