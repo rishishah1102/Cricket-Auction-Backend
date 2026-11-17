@@ -15,7 +15,12 @@ source ./lib.sh
 source ./live_fixture.sh
 
 TMP="$(mktemp -d)"
-trap 'rm -rf "$TMP" "$WSCLIENT_BIN" "$DBTOOL_BIN"' EXIT
+HOLD_PID=""
+trap '[[ -n "$HOLD_PID" ]] && kill "$HOLD_PID" 2>/dev/null; rm -rf "$TMP" "$WSCLIENT_BIN" "$DBTOOL_BIN"' EXIT
+
+# sold and undoSale are one Mongo transaction (~7 round trips); against a
+# remote Atlas that can take ~3 s, so expects wait up to 8 s.
+export WS_EXPECT_MS="${WS_EXPECT_MS:-8000}"
 
 # dumped DUMPFILE CONN TYPE PATH: PATH of the last TYPE message CONN received.
 dumped() {
@@ -430,6 +435,75 @@ N="$(dbtool count lots "{\"_id\":{\"\$oid\":\"$GLOT\"},\"status\":\"sold\"}" | t
 [[ "$N" == 1 ]]; check "the released lot stays sold in history ($N)" $?
 req GET "/auctions/$AID/teams/$T2" "" "$TA" >/dev/null
 expect 200 .data.purse.left 2.00
+consistent "$T1" "after release"
+consistent "$T2" "after release"
+
+echo "== room behind Mongo: the op reloads and answers as if it had landed"
+# Simulates an earlier sold / undoSale that committed with an unknown result
+# while the reload after it failed: dbtool applies the op's whole effect while
+# the room stays up (V holds it open) and still believes the old state. The
+# next sold / undoSale must reload, emit the normal event and ack ok, and a
+# repeat must then ack dup:true.
+"$WSCLIENT_BIN" -base "$WS_BASE" < <(printf 'conn V %s %s\nsleep 120000\n' "$TV" "$AID") >/dev/null 2>&1 &
+HOLD_PID=$!
+sleep 3
+DV="$TMP/dv.jsonl"
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+conn O2 ${TO2} ${AID}
+send A {"t":"admin","op":"next","playerId":"${P5}","ref":"n"}
+expect A ack ref=n ok=true
+expect A lot.opened
+save A LOT data.lot.id
+send O2 {"t":"bid","ref":"b","lotId":"${LOT}","amount":0.20}
+expect O2 ack ref=b ok=true
+expect A bid data.top.amount=0.20
+EOF
+) -dump "$DV"
+VLOT="$(dumped "$DV" A lot.opened .data.lot.id)"
+VB="$(dumped "$DV" A bid .data.bid.id)"
+export VLOT VB
+NOW='{"$date":"2026-11-17T00:00:00Z"}'
+dbtool set lots "$VLOT" "{\"status\":\"sold\",\"closedAt\":$NOW,\"top\":{\"teamId\":{\"\$oid\":\"$T2\"},\"bidId\":{\"\$oid\":\"$VB\"},\"amount\":{\"\$numberLong\":\"20\"}}}" >/dev/null
+dbtool set players "$P5" "{\"status\":\"sold\",\"sale\":{\"teamId\":{\"\$oid\":\"$T2\"},\"lotId\":{\"\$oid\":\"$VLOT\"},\"price\":{\"\$numberLong\":\"20\"},\"soldAt\":$NOW}}" >/dev/null
+dbtool inc teams "$T2" '{"purse.spent":{"$numberLong":"20"},"squad.count":1,"squad.bat":1,"squad.overseas":1}' >/dev/null
+dbtool inc auctions "$AID" '{"counts.sold":1}' >/dev/null
+dbtool set auctions "$AID" '{"liveState.lotId":null}' >/dev/null
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+check A data.lot.id=${VLOT} data.lot.status=open
+send A {"t":"admin","op":"sold","lotId":"${VLOT}","bidId":"${VB}","ref":"s"}
+expect A ack ref=s ok=true
+expect A lot.sold data.lotId=${VLOT} data.price=0.20 data.teamId=${T2} data.team.purse.left=1.80 data.team.squad.overseas=1
+send A {"t":"admin","op":"sold","lotId":"${VLOT}","bidId":"${VB}","ref":"s2"}
+expect A ack ref=s2 ok=true dup=true
+none A lot.sold 400
+send A {"t":"resync"}
+expect A snapshot data.lot=null data.lastClosed.lotId=${VLOT} data.lastClosed.status=sold
+EOF
+)
+consistent "$T2" "after the diverged sold"
+
+dbtool set lots "$VLOT" '{"status":"open"}' >/dev/null
+dbtool set players "$P5" '{"status":"onBlock"}' >/dev/null
+dbtool inc teams "$T2" '{"purse.spent":{"$numberLong":"-20"},"squad.count":-1,"squad.bat":-1,"squad.overseas":-1}' >/dev/null
+dbtool inc auctions "$AID" '{"counts.sold":-1}' >/dev/null
+dbtool set auctions "$AID" "{\"liveState.lotId\":{\"\$oid\":\"$VLOT\"}}" >/dev/null
+ws_run <(cat <<'EOF'
+conn A ${TA} ${AID}
+check A data.lot=null data.lastClosed.lotId=${VLOT}
+send A {"t":"admin","op":"undoSale","lotId":"${VLOT}","ref":"u"}
+expect A ack ref=u ok=true
+expect A sale.undone data.lot.id=${VLOT} data.lot.status=open data.lot.top.bidId=${VB} data.team.id=${T2} data.team.purse.left=2.00 data.team.squad.count=0
+send A {"t":"admin","op":"undoSale","lotId":"${VLOT}","ref":"u2"}
+expect A ack ref=u2 ok=true dup=true
+none A sale.undone 400
+send A {"t":"admin","op":"sold","lotId":"${VLOT}","bidId":"${VB}","ref":"s3"}
+expect A ack ref=s3 ok=true
+expect A lot.sold data.price=0.20 data.teamId=${T2} data.team.purse.left=1.80
+EOF
+)
+kill "$HOLD_PID" 2>/dev/null; HOLD_PID=""
 consistent "$T1" "final"
 consistent "$T2" "final"
 

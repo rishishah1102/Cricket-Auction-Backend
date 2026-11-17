@@ -141,7 +141,9 @@ func (r *repo) reopenLot(ctx context.Context, id bson.ObjectID) (Lot, bool, erro
 	return l, err == nil, err
 }
 
-// setTop stores the denormalised top bid; nil clears it.
+// setTop stores the denormalised top bid of an open lot; nil clears it. A
+// closed lot's top is final (undo sale refunds from it), so the filter never
+// lets this rewrite it.
 func (r *repo) setTop(ctx context.Context, id bson.ObjectID, top *Top) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -151,7 +153,7 @@ func (r *repo) setTop(ctx context.Context, id bson.ObjectID, top *Top) error {
 	} else {
 		upd = bson.D{{Key: "$set", Value: bson.D{{Key: "top", Value: *top}}}}
 	}
-	_, err := r.lots.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, upd)
+	_, err := r.lots.UpdateOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "status", Value: LotOpen}}, upd)
 	return err
 }
 

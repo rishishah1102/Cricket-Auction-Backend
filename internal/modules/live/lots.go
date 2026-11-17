@@ -206,7 +206,7 @@ func (e *Engine) skip(ctx context.Context, _ realtime.Peer) ([]realtime.Event, e
 			return apperr.Internal(err)
 		}
 		if !ok {
-			return apperr.Conflict("The lot is no longer open.")
+			return lotDiverged()
 		}
 		if _, err := e.d.Players.Transition(ctx, e.auctionID, lot.PlayerID, []string{player.StatusOnBlock}, prior, nil); err != nil {
 			return err
@@ -292,6 +292,15 @@ const (
 )
 
 const onlyLastSale = "Only the last sale can be undone here. Use Release on the player for older sales."
+
+// lotDiverged reports that Mongo no longer holds the lot in the state the room
+// believes (an earlier op committed with an unknown result and the reload
+// after it failed too). It is INTERNAL on purpose: Handle then runs recover,
+// which reloads the room and, when the op's effect is already there, answers
+// with its normal event instead of an error the admin can never get past.
+func lotDiverged() error {
+	return apperr.Internal(errors.New("lot state diverged from the room"))
+}
 
 type soldData struct {
 	LotID      bson.ObjectID  `json:"lotId"`
@@ -454,7 +463,7 @@ func (e *Engine) sold(ctx context.Context, p realtime.Peer, in *realtime.Inbound
 			return apperr.Internal(err)
 		}
 		if !ok {
-			return apperr.Conflict("The lot is no longer open.")
+			return lotDiverged()
 		}
 		if sold, err = e.d.Players.Transition(ctx, e.auctionID, lot.PlayerID,
 			[]string{player.StatusOnBlock}, player.StatusSold, &sale); err != nil {
@@ -513,7 +522,7 @@ func (e *Engine) unsold(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 			return apperr.Internal(err)
 		}
 		if !ok {
-			return apperr.Conflict("The lot is no longer open.")
+			return lotDiverged()
 		}
 		if out, err = e.d.Players.Transition(ctx, e.auctionID, lot.PlayerID,
 			[]string{player.StatusOnBlock}, player.StatusUnsold, nil); err != nil {
@@ -589,7 +598,7 @@ func (e *Engine) undoSale(ctx context.Context, p realtime.Peer, in *realtime.Inb
 			return apperr.Internal(err)
 		}
 		if !ok {
-			return apperr.Conflict(onlyLastSale)
+			return lotDiverged()
 		}
 		// The refund is the stored top, which the sell transaction wrote
 		// together with the player's sale and the team's spend.
@@ -610,6 +619,9 @@ func (e *Engine) undoSale(ctx context.Context, p realtime.Peer, in *realtime.Inb
 		if err := e.d.Auctions.IncCounts(ctx, e.auctionID, map[string]int{"sold": -1}); err != nil {
 			return err
 		}
+		// The reopened lot's round wins: an unsold round may have started
+		// after this sale.
+		next.Round = lot.Round
 		return e.d.Auctions.SetLiveState(ctx, e.auctionID, next)
 	})
 	berr := g.Wait()
