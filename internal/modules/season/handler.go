@@ -86,13 +86,21 @@ func (h *handler) saveLineup(c *gin.Context) error {
 	for _, s := range b.PlayerIDs {
 		id, err := bson.ObjectIDFromHex(s)
 		if err != nil {
-			return apperr.Validation(map[string]string{"playerIds": "contains an invalid id"})
+			return apperr.New(http.StatusUnprocessableEntity, apperr.LineupInvalid, "That XI breaks the lineup rules.").
+				WithFields(map[string]string{"playerIds": "contains an invalid id"})
 		}
 		ids = append(ids, id)
 	}
 	l, err := h.svc.SaveLineup(c.Request.Context(), auction.CurrentMember(c), auth.UserID(c), auction.AuctionID(c), rid, tid, ids)
 	if err != nil {
 		return err
+	}
+	// Unfrozen lineups store no bench/dropped lists; send [] rather than null.
+	if l.BenchIDs == nil {
+		l.BenchIDs = []bson.ObjectID{}
+	}
+	if l.Dropped == nil {
+		l.Dropped = []bson.ObjectID{}
 	}
 	respond.OK(c, l)
 	return nil
