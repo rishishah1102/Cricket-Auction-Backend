@@ -120,6 +120,7 @@ N="$(dbtool count player_points "{\"fixtureId\":{\"\$oid\":\"$F1\"}}")"
 check "no player_points written by preview ($N)" "$([[ "$N" == 0 ]]; echo $?)"
 req GET "/auctions/$AID/players/$P_Surya_Yadav" "" "$TA"
 expect 200 .data.cricbuzzId 0
+SURYA_VER="$(jq -r .data.version <<<"$LAST_BODY")"
 
 echo "== preview again: cache hit, no call"
 cbpoints "$F1"
@@ -141,7 +142,10 @@ PRIYANSH_CB="$(jq -r '.data.unmatched[] | select(.name == "Priyansh Arya") | .cr
 check "usage = U0+2" "$([[ "$(usage)" == "$((U0 + 2))" ]]; echo $?)"
 
 echo "== apply F1: standings from expected points"
-cbpoints "$F1" "apply=true"
+cbpoints "$F1" "apply=true&hash=0000"
+expect 409 .error.code PREVIEW_STALE
+PREV1_HASH="$(jq -r .data.hash <<<"$PREV1")"
+cbpoints "$F1" "apply=true&hash=$PREV1_HASH"
 expect 200 .data.applied true
 expect 200 .data.fixture.status scored
 expect 200 .data.fixture.source cricbuzz
@@ -155,6 +159,7 @@ expect 200 "$(printf '.data.teams[] | select(.teamId == "%s") | .total' "$T1")" 
 expect 200 "$(printf '.data.teams[] | select(.teamId == "%s") | .total' "$T2")" 0
 req GET "/auctions/$AID/players/$P_Surya_Yadav" "" "$TA"
 expect 200 .data.cricbuzzId "$SURYA_CB"
+expect 200 .data.version "$SURYA_VER"
 fpoints "$F1"
 expect 200 '.data.points | length' 14
 expect 200 '.data.fixture.unmatched[] | select(.name == "Ved Reddy") | .reason' unmatched
@@ -197,6 +202,7 @@ req PUT "/auctions/$AID/cricbuzz/mappings" "{\"mappings\":[{\"playerId\":\"00000
 expect 422 '.error.fields["mappings.0.playerId"]' "is not a player of this auction"
 req PUT "/auctions/$AID/cricbuzz/mappings" "{\"mappings\":[{\"playerId\":\"$P_Priyank_Arya\",\"cricbuzzId\":$PRIYANSH_CB}]}" "$TA"
 expect 200 '.data.reapplied | join(",")' "$F2"
+expect 200 '.data.skipped | length' 0
 PRIYANSH_EXP="$(jq -r '.[] | select(.name == "Priyansh Arya") | .points' "$EXP2")"
 fpoints "$F2"
 expect 200 '.data.points[] | select(.name == "Priyank Arya") | .points' "$PRIYANSH_EXP"
@@ -253,7 +259,7 @@ standings
 T1_AFTER="$(tval "$T1" total)"
 check "T1 total moved by the row delta ($T1_BEFORE -> $T1_AFTER, rows $DELTA)" "$([[ $((T1_AFTER - T1_BEFORE)) == "$DELTA" ]]; echo $?)"
 req GET "/auctions/$AID/hub" "" "$TA"
-expect 200 '[.data.activity[] | select(.type == "points.corrected" and .data.fixture == "Hyderabad v Mumbai" and .data.changedPlayers == 3)] | length >= 1' true
+expect 200 '[.data.activity[] | select(.type == "points.corrected" and .data.fixture == "Hyderabad v Mumbai" and .data.changedPlayers == 3 and (.data.changes | length) == 3 and (.data.changes | map(select(.name == "Surya Yadav")) | length) == 1)] | length >= 1' true
 cbpoints "$F1" "apply=true"
 expect 200 .data.changed false
 fpoints "$F1"
@@ -280,12 +286,14 @@ fpoints "$F2"
 F2_ROWS="$(jq -c '[.data.points[] | [.playerId, .points]]' <<<"$LAST_BODY")"
 cp "$CB_DIR/scorecard-164401.inprogress.json" "$CB_DIR/scorecard-$M2.json"
 dbtool set cricbuzz_scorecards "fixture:$M2" "{\"fetchedAt\":{\"\$date\":\"$(iso '-2 hours')\"}}" >/dev/null
+U6="$(usage)"
 cbpoints "$F2" "refresh=true"
-expect 409 .error.code MATCH_NOT_COMPLETE
+expect 200 .data.fromCache true
+check "the refresh was a real call (usage +1)" "$([[ "$(usage)" == "$((U6 + 1))" ]]; echo $?)"
 cbpoints "$F2" "apply=true"
 expect 200 .data.fromCache true
 fpoints "$F2"
-check "F2 rows unchanged; the complete card stays cached" "$([[ "$(jq -c '[.data.points[] | [.playerId, .points]]' <<<"$LAST_BODY")" == "$F2_ROWS" ]]; echo $?)"
+check "F2 rows unchanged; an incomplete refresh keeps the complete cached card" "$([[ "$(jq -c '[.data.points[] | [.playerId, .points]]' <<<"$LAST_BODY")" == "$F2_ROWS" ]]; echo $?)"
 
 echo "== quota exhausted"
 G1="$(goroutines_settled)"

@@ -280,6 +280,17 @@ func (r *repo) upsertLineup(ctx context.Context, auctionID, roundID, teamID bson
 	return l, err
 }
 
+// bulkLineups writes the freeze upserts in one round trip.
+func (r *repo) bulkLineups(ctx context.Context, ops []mongo.WriteModel) error {
+	if len(ops) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	_, err := r.lineups.BulkWrite(ctx, ops, options.BulkWrite().SetOrdered(false))
+	return err
+}
+
 // ---- effective lineup and freezing ----
 
 type effective struct {
@@ -369,6 +380,8 @@ func (s *Service) freezeRound(ctx context.Context, auctionID, roundID bson.Objec
 		return false, err
 	}
 	eff := pickEffective(docs, rd.Number)
+	now := mongox.Now()
+	ops := make([]mongo.WriteModel, 0, len(teams))
 	for _, t := range teams {
 		squad := squads[t.ID]
 		inSquad := idSet(memberIDs(squad))
@@ -392,10 +405,16 @@ func (s *Service) freezeRound(ctx context.Context, auctionID, roundID bson.Objec
 		set := bson.D{
 			{Key: "playerIds", Value: play}, {Key: "benchIds", Value: bench}, {Key: "dropped", Value: dropped},
 			{Key: "frozen", Value: true}, {Key: "carriedFrom", Value: e.carriedFrom},
+			{Key: "auctionId", Value: auctionID}, {Key: "roundNumber", Value: rd.Number}, {Key: "updatedAt", Value: now},
 		}
-		if _, err := s.repo.upsertLineup(ctx, auctionID, rd.ID, t.ID, rd.Number, set, bson.ObjectID{}); err != nil {
-			return false, err
-		}
+		// Keep the saver; a carried or missing lineup gets the system actor.
+		onInsert := bson.D{{Key: "createdAt", Value: now}, {Key: "updatedBy", Value: bson.ObjectID{}}}
+		ops = append(ops, mongo.NewUpdateOneModel().
+			SetFilter(bson.D{{Key: "roundId", Value: rd.ID}, {Key: "teamId", Value: t.ID}}).
+			SetUpdate(bson.D{{Key: "$set", Value: set}, {Key: "$setOnInsert", Value: onInsert}}).SetUpsert(true))
+	}
+	if err := s.repo.bulkLineups(ctx, ops); err != nil {
+		return false, err
 	}
 	// Squads may have traded since points were entered; rescore on the frozen XIs.
 	if err := s.recomputeRound(ctx, auctionID, rd.ID); err != nil {

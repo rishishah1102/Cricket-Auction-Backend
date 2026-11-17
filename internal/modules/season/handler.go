@@ -406,6 +406,7 @@ func (h *handler) cricbuzzPoints(c *gin.Context) error {
 	o := IngestOptions{
 		Apply: queryBool(c, "apply", fields), Refresh: queryBool(c, "refresh", fields),
 		OverwriteManual: queryBool(c, "overwriteManual", fields), Trigger: TriggerAdmin,
+		Hash: strings.TrimSpace(c.Query("hash")),
 	}
 	if len(fields) > 0 {
 		return apperr.Validation(fields)
@@ -435,10 +436,10 @@ func (h *handler) putMappings(c *gin.Context) error {
 	for i, m := range b.Mappings {
 		in[i] = MappingInput{PlayerID: m.PlayerID, CricbuzzID: m.CricbuzzID, CricbuzzName: m.CricbuzzName}
 	}
-	ids, err := h.svc.PutMappings(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), in)
+	res, err := h.svc.PutMappings(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), in)
 	if err != nil {
 		return err
 	}
-	respond.OK(c, gin.H{"reapplied": ids})
+	respond.OK(c, res)
 	return nil
 }

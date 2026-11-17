@@ -166,6 +166,7 @@ type Fixture struct {
 	SyncNote        string          `bson:"syncNote,omitempty" json:"syncNote"`
 	Unmatched       []UnmatchedName `bson:"unmatched,omitempty" json:"unmatched"`
 	Lease           *Lease          `bson:"lease,omitempty" json:"-"`
+	PointsRev       int64           `bson:"pointsRev" json:"-"` // bumped by every points write of this fixture
 	CreatedAt       time.Time       `bson:"createdAt" json:"createdAt"`
 	UpdatedAt       time.Time       `bson:"updatedAt" json:"updatedAt"`
 }

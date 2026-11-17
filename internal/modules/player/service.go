@@ -599,3 +599,27 @@ func (s *Service) SetCricbuzzNames(ctx context.Context, auctionID bson.ObjectID,
 		return nil
 	})
 }
+
+// ErrCricbuzzClaim is returned by ClaimCricbuzzIDs when a player already has
+// an id or another player holds one of the ids.
+var ErrCricbuzzClaim = errors.New("player: cricbuzz id claim lost")
+
+// ClaimCricbuzzIDs stores ids learned from a scorecard on players that have
+// none, in the caller's transaction, without bumping versions. Any player
+// that gained an id meanwhile, or an id held elsewhere, is ErrCricbuzzClaim.
+func (s *Service) ClaimCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, ids map[bson.ObjectID]int) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	n, err := s.repo.claimCricbuzzIDs(ctx, auctionID, ids)
+	if mongox.IsDuplicateKey(err) {
+		return ErrCricbuzzClaim
+	}
+	if err != nil {
+		return err
+	}
+	if n != int64(len(ids)) {
+		return ErrCricbuzzClaim
+	}
+	return nil
+}

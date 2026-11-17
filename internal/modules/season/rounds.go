@@ -11,6 +11,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
@@ -47,6 +48,7 @@ type Service struct {
 	meter       *Meter
 	players     PlayerLookup
 	leaseTTL    time.Duration
+	cardFlight  singleflight.Group // one Cricbuzz fetch per match at a time
 }
 
 // NewService builds the season service. fixtureMode selects which recent-match

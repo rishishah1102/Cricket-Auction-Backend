@@ -49,6 +49,7 @@ type PlayerLookup interface {
 	MatchCandidates(ctx context.Context, auctionID bson.ObjectID) ([]player.Candidate, error)
 	SetCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, ids map[bson.ObjectID]int) error
 	SetCricbuzzNames(ctx context.Context, auctionID bson.ObjectID, names map[bson.ObjectID]string) error
+	ClaimCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, ids map[bson.ObjectID]int) error
 }
 
 // BindIngest wires the Cricbuzz client, usage meter and player lookup that
@@ -109,26 +110,6 @@ func (r *repo) releaseLease(ctx context.Context, fixtureID bson.ObjectID, by str
 	return err
 }
 
-// setIngested records an applied scorecard on the fixture.
-func (r *repo) setIngested(ctx context.Context, f Fixture, card scorecardDoc, unmatched []UnmatchedName) error {
-	ctx, cancel := context.WithTimeout(ctx, opTimeout)
-	defer cancel()
-	now := mongox.Now()
-	if unmatched == nil {
-		unmatched = []UnmatchedName{}
-	}
-	set := bson.D{
-		{Key: "unmatched", Value: unmatched}, {Key: "scorecardHash", Value: card.Hash},
-		{Key: "lastSyncAt", Value: now}, {Key: "updatedAt", Value: now},
-	}
-	if f.RecheckAt == nil { // the first complete scorecard schedules the one re-check
-		set = append(set, bson.E{Key: "recheckAt", Value: card.FetchedAt.Add(recheckAfter)}, bson.E{Key: "rechecked", Value: false})
-	}
-	_, err := r.fixtures.UpdateOne(ctx, bson.D{{Key: "_id", Value: f.ID}},
-		bson.D{{Key: "$set", Value: set}, {Key: "$unset", Value: bson.D{{Key: "syncNote", Value: ""}}}})
-	return err
-}
-
 // fixturesWithUnmatched lists an auction's fixtures that have unmatched
 // scorecard names (index {auctionId, number}).
 func (r *repo) fixturesWithUnmatched(ctx context.Context, auctionID bson.ObjectID) ([]Fixture, error) {
@@ -165,11 +146,17 @@ func cardHash(card cricbuzz.Scorecard) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+type cardResult struct {
+	doc       scorecardDoc
+	fromCache bool
+}
+
 // getScorecard returns a match's scorecard: from the shared cache when it is
 // complete, or incomplete but fetched within 30 min (unless force), else
 // from Cricbuzz (one metered call), refreshing the cache. A complete cached
-// card is never replaced by an incomplete one. Cricbuzz errors are returned
-// unchanged for cricbuzzErr.
+// card is never replaced by an incomplete one; such a refresh returns the
+// cached card. Concurrent misses for one match share one fetch. Cricbuzz
+// errors are returned unchanged for cricbuzzErr.
 func (s *Service) getScorecard(ctx context.Context, matchID int, force bool) (scorecardDoc, bool, error) {
 	key := s.cardKey(matchID)
 	cached, ok, err := s.repo.getCard(ctx, key)
@@ -182,22 +169,31 @@ func (s *Service) getScorecard(ctx context.Context, matchID int, force bool) (sc
 	if s.cb == nil {
 		return scorecardDoc{}, false, cricbuzz.ErrNotConfigured
 	}
-	card, err := s.cb.Scorecard(ctx, matchID)
+	v, err, _ := s.cardFlight.Do(fmt.Sprint(key), func() (any, error) {
+		card, err := s.cb.Scorecard(ctx, matchID)
+		if err != nil {
+			return nil, err
+		}
+		hash, err := cardHash(card)
+		if err != nil {
+			return nil, apperr.Internal(err)
+		}
+		d := scorecardDoc{ID: key, Card: card, Complete: card.Complete, Hash: hash, FetchedAt: mongox.Now()}
+		if ok && cached.Complete && !card.Complete {
+			logx.From(ctx).Warn("season: cricbuzz returned an incomplete card for a completed match; keeping the cached one",
+				zap.Int("matchId", matchID))
+			return cardResult{doc: cached, fromCache: true}, nil
+		}
+		if err := s.repo.putCard(ctx, d); err != nil {
+			return nil, apperr.Internal(err)
+		}
+		return cardResult{doc: d}, nil
+	})
 	if err != nil {
 		return scorecardDoc{}, false, err
 	}
-	hash, err := cardHash(card)
-	if err != nil {
-		return scorecardDoc{}, false, apperr.Internal(err)
-	}
-	d := scorecardDoc{ID: key, Card: card, Complete: card.Complete, Hash: hash, FetchedAt: mongox.Now()}
-	if ok && cached.Complete && !card.Complete {
-		return d, false, nil
-	}
-	if err := s.repo.putCard(ctx, d); err != nil {
-		return scorecardDoc{}, false, apperr.Internal(err)
-	}
-	return d, false, nil
+	r := v.(cardResult)
+	return r.doc, r.fromCache, nil
 }
 
 // cachedScorecard returns the cached card only (never a Cricbuzz call).
@@ -240,6 +236,7 @@ type IngestOptions struct {
 	Apply           bool
 	Refresh         bool
 	OverwriteManual bool
+	Hash            string // apply only: the previewed card's hash; a different card is PREVIEW_STALE
 	Trigger         string // admin|mapping (later: cron, lazy, ticker)
 }
 
@@ -276,7 +273,7 @@ func leaseOwner(trigger string) string {
 
 // withLease runs fn while holding the fixture's sync lease; a held lease is
 // 409 SYNC_IN_PROGRESS. The lease is released with a detached context.
-func (s *Service) withLease(ctx context.Context, f Fixture, trigger string, fn func() error) error {
+func (s *Service) withLease(ctx context.Context, f Fixture, trigger string, fn func(by string) error) error {
 	by := leaseOwner(trigger)
 	ok, err := s.repo.acquireLease(ctx, f.AuctionID, f.ID, s.leaseTTL, by)
 	if err != nil {
@@ -292,7 +289,7 @@ func (s *Service) withLease(ctx context.Context, f Fixture, trigger string, fn f
 			logx.From(ctx).Warn("season: release fixture lease", zap.Error(err))
 		}
 	}()
-	return fn()
+	return fn(by)
 }
 
 // IngestFixture previews (or with Apply, applies) a fixture's Cricbuzz
@@ -309,7 +306,7 @@ func (s *Service) IngestFixture(ctx context.Context, actorID, auctionID, fixture
 		return IngestResult{}, apperr.Validation(map[string]string{"cricbuzzMatchId": "is not set for this fixture"})
 	}
 	var out IngestResult
-	err = s.withLease(ctx, f, o.Trigger, func() error {
+	err = s.withLease(ctx, f, o.Trigger, func(by string) error {
 		card, fromCache, err := s.getScorecard(ctx, f.CricbuzzMatchID, o.Refresh)
 		if err != nil {
 			return cricbuzzErr(ctx, s.meter, err)
@@ -321,7 +318,10 @@ func (s *Service) IngestFixture(ctx context.Context, actorID, auctionID, fixture
 			}
 			return apperr.New(http.StatusConflict, apperr.MatchNotComplete, fmt.Sprintf("Match still in progress (%s).", status))
 		}
-		out, err = s.ingestCard(ctx, actorID, f, card, o)
+		if o.Apply && o.Hash != "" && o.Hash != card.Hash {
+			return apperr.New(http.StatusConflict, apperr.PreviewStale, "The scorecard changed since your preview. Preview again.")
+		}
+		out, err = s.ingestCard(ctx, actorID, f, card, o, by)
 		out.FromCache = fromCache
 		return err
 	})
@@ -329,108 +329,157 @@ func (s *Service) IngestFixture(ctx context.Context, actorID, auctionID, fixture
 }
 
 // ingestCard matches a complete card to the auction's players and, with
-// Apply, writes the points in one transaction.
-func (s *Service) ingestCard(ctx context.Context, actorID bson.ObjectID, f Fixture, card scorecardDoc, o IngestOptions) (IngestResult, error) {
+// Apply, writes the points through the plan-then-commit path (plan.go).
+// leaseBy is the caller's lease; the commit checks it is still held.
+func (s *Service) ingestCard(ctx context.Context, actorID bson.ObjectID, f Fixture, card scorecardDoc, o IngestOptions, leaseBy string) (IngestResult, error) {
 	results := scoring.Compute(card.Card)
 	var (
 		matched   []Matched
 		unmatched []UnmatchedName
+		credit    map[bson.ObjectID]bson.ObjectID
+		final     map[bson.ObjectID]PlayerPoints
 	)
 	prevHash := f.ScorecardHash
 	if o.Apply {
-		err := s.tx(ctx, actorID, f.AuctionID, func(ctx context.Context) error {
-			cur, err := s.repo.getFixture(ctx, f.AuctionID, f.ID)
-			if err != nil {
-				return err
-			}
+		var cands []player.Candidate
+		extra := func(ctx context.Context, _ Fixture) (err error) {
+			cands, err = s.players.MatchCandidates(ctx, f.AuctionID)
+			return err
+		}
+		build := func(in *roundInputs) (*pointsPlan, error) {
+			cur := in.f
 			if cur.CricbuzzMatchID != f.CricbuzzMatchID {
-				return apperr.Conflict("This fixture's Cricbuzz match changed. Refresh and try again.")
+				return nil, apperr.Conflict("This fixture's Cricbuzz match changed. Refresh and try again.")
 			}
 			prevHash = cur.ScorecardHash
-			cands, err := s.players.MatchCandidates(ctx, cur.AuctionID)
-			if err != nil {
-				return err
-			}
 			matched, unmatched = matchPlayers(results, cands, cur.Teams)
-			correction := prevHash != "" && prevHash != card.Hash
-			var before []PlayerPoints
-			if correction {
-				if before, err = s.repo.fixtureRows(ctx, cur.ID); err != nil {
-					return err
+			names := make(map[bson.ObjectID]string, len(cands))
+			for _, c := range cands {
+				names[c.ID] = c.Name
+			}
+			old := make(map[bson.ObjectID]PlayerPoints, len(in.rows))
+			fin := make(map[bson.ObjectID]PlayerPoints, len(in.rows)+len(matched))
+			for _, r := range in.rows {
+				old[r.PlayerID] = r
+				if r.Source != SourceCricbuzz { // cricbuzz rows are rebuilt; vanished ones go
+					fin[r.PlayerID] = r
 				}
 			}
-			if ids := newCricbuzzIDs(matched); len(ids) > 0 {
-				if err := s.players.SetCricbuzzIDs(ctx, cur.AuctionID, ids); err != nil {
-					return err
+			for _, m := range matched {
+				if o2, ok := old[m.Candidate.ID]; ok && o2.Source == SourceManual && !o.OverwriteManual {
+					continue // manual wins
 				}
+				fin[m.Candidate.ID] = PlayerPoints{PlayerID: m.Candidate.ID, Points: m.Result.Points,
+					Breakdown: m.Result.Breakdown, Source: SourceCricbuzz, CricbuzzID: m.Result.CricbuzzID}
 			}
-			rows := make([]PlayerPoints, len(matched))
-			for i, m := range matched {
-				rows[i] = PlayerPoints{PlayerID: m.Candidate.ID, Points: m.Result.Points, Breakdown: m.Result.Breakdown, CricbuzzID: m.Result.CricbuzzID}
+			now := mongox.Now()
+			p := in.plan(fin, false, now)
+			um := unmatched
+			if um == nil {
+				um = []UnmatchedName{}
 			}
-			if err := s.applyTx(ctx, actorID, cur, rows, modeCricbuzz{overwriteManual: o.OverwriteManual}); err != nil {
-				return err
+			p.fixtureFilter = bson.D{
+				{Key: "cricbuzzMatchId", Value: f.CricbuzzMatchID},
+				{Key: "lease.by", Value: leaseBy},
 			}
-			if err := s.repo.setIngested(ctx, cur, card, unmatched); err != nil {
-				return err
-			}
-			if correction {
-				after, err := s.repo.fixtureRows(ctx, cur.ID)
-				if err != nil {
-					return err
-				}
-				s.note(ctx, activityPointsCorrected, bson.M{"fixture": cur.Title, "changedPlayers": changedPlayers(before, after), "trigger": o.Trigger})
+			if prevHash == "" {
+				p.fixtureFilter = append(p.fixtureFilter, bson.E{Key: "scorecardHash", Value: bson.D{{Key: "$in", Value: bson.A{"", nil}}}})
 			} else {
-				s.note(ctx, activityPointsSynced, bson.M{"fixture": cur.Title, "matched": len(matched), "unmatched": len(unmatched), "trigger": o.Trigger})
+				p.fixtureFilter = append(p.fixtureFilter, bson.E{Key: "scorecardHash", Value: prevHash})
 			}
-			return nil
-		})
+			p.fixtureSet = bson.D{
+				{Key: "unmatched", Value: um}, {Key: "scorecardHash", Value: card.Hash}, {Key: "lastSyncAt", Value: now},
+			}
+			if cur.RecheckAt == nil { // the first complete scorecard schedules the one re-check
+				p.fixtureSet = append(p.fixtureSet,
+					bson.E{Key: "recheckAt", Value: card.FetchedAt.Add(recheckAfter)}, bson.E{Key: "rechecked", Value: false})
+			}
+			p.fixtureUnset = bson.D{{Key: "syncNote", Value: ""}}
+			p.claims = newCricbuzzIDs(matched)
+
+			changes := []bson.M{}
+			changed := 0
+			diff := func(id bson.ObjectID, from, to any) {
+				if from == to {
+					return
+				}
+				changed++
+				if len(changes) < maxChanges {
+					name := names[id]
+					if name == "" {
+						name = deletedPlayerName
+					}
+					changes = append(changes, bson.M{"name": name, "from": from, "to": to})
+				}
+			}
+			for id, r := range fin {
+				var from any
+				if o2, ok := old[id]; ok {
+					from = o2.Points
+				}
+				diff(id, from, r.Points)
+			}
+			for id, r := range old {
+				if _, ok := fin[id]; !ok {
+					diff(id, r.Points, nil)
+				}
+			}
+			if prevHash != "" && prevHash != card.Hash && changed > 0 {
+				p.notes = []event{{activityPointsCorrected, bson.M{"fixture": cur.Title, "changedPlayers": changed,
+					"changes": changes, "trigger": o.Trigger}}}
+			} else {
+				p.notes = []event{{activityPointsSynced, bson.M{"fixture": cur.Title, "matched": len(matched),
+					"unmatched": len(unmatched), "trigger": o.Trigger}}}
+			}
+			return p, nil
+		}
+		p, err := s.runPlan(ctx, actorID, f.AuctionID, f.ID, extra, build)
 		if err != nil {
 			return IngestResult{}, err
 		}
+		credit, final = p.in.credit, p.final
+		cur, err := s.repo.getFixture(ctx, f.AuctionID, f.ID)
+		if err != nil {
+			return IngestResult{}, internalErr(err)
+		}
+		f = cur
 	} else {
 		cands, err := s.players.MatchCandidates(ctx, f.AuctionID)
 		if err != nil {
 			return IngestResult{}, err
 		}
 		matched, unmatched = matchPlayers(results, cands, f.Teams)
-	}
-
-	if o.Apply {
-		cur, err := s.repo.getFixture(ctx, f.AuctionID, f.ID)
+		rows, err := s.repo.fixtureRows(ctx, f.ID)
 		if err != nil {
 			return IngestResult{}, internalErr(err)
 		}
-		f = cur
-	}
-	existing, err := s.repo.fixtureRows(ctx, f.ID)
-	if err != nil {
-		return IngestResult{}, internalErr(err)
-	}
-	manual := map[bson.ObjectID]bool{}
-	for _, r := range existing {
-		if r.Source == SourceManual {
-			manual[r.PlayerID] = true
+		final = make(map[bson.ObjectID]PlayerPoints, len(rows))
+		for _, r := range rows {
+			final[r.PlayerID] = r
+		}
+		ids := make([]bson.ObjectID, len(matched))
+		for i, m := range matched {
+			ids[i] = m.Candidate.ID
+		}
+		if credit, err = s.creditedTeams(ctx, f, ids); err != nil {
+			return IngestResult{}, internalErr(err)
 		}
 	}
-	ids := make([]bson.ObjectID, len(matched))
-	for i, m := range matched {
-		ids[i] = m.Candidate.ID
-	}
-	teams, err := s.creditedTeams(ctx, f, ids)
-	if err != nil {
-		return IngestResult{}, internalErr(err)
-	}
+
 	rows := make([]IngestRow, len(matched))
 	for i, m := range matched {
 		bd := m.Result.Breakdown
 		if bd.Details == nil {
 			bd.Details = []string{}
 		}
+		var tid *bson.ObjectID
+		if t, ok := credit[m.Candidate.ID]; ok {
+			tid = &t
+		}
 		rows[i] = IngestRow{
-			PlayerID: m.Candidate.ID, Name: m.Candidate.Name, TeamID: teams[m.Candidate.ID],
+			PlayerID: m.Candidate.ID, Name: m.Candidate.Name, TeamID: tid,
 			CricbuzzName: m.Result.Name, CricbuzzID: m.Result.CricbuzzID, Points: m.Result.Points,
-			Breakdown: bd, Match: m.How, Manual: manual[m.Candidate.ID],
+			Breakdown: bd, Match: m.How, Manual: final[m.Candidate.ID].Source == SourceManual,
 		}
 	}
 	if unmatched == nil {
@@ -441,6 +490,7 @@ func (s *Service) ingestCard(ctx context.Context, actorID bson.ObjectID, f Fixtu
 	}
 	var quota Usage
 	if s.meter != nil {
+		var err error
 		if quota, err = s.meter.Usage(ctx); err != nil {
 			return IngestResult{}, internalErr(err)
 		}
@@ -451,27 +501,10 @@ func (s *Service) ingestCard(ctx context.Context, actorID bson.ObjectID, f Fixtu
 	}, nil
 }
 
-// changedPlayers counts players whose points differ between two row sets
-// (added and removed rows count).
-func changedPlayers(before, after []PlayerPoints) int {
-	old := make(map[bson.ObjectID]int, len(before))
-	for _, r := range before {
-		old[r.PlayerID] = r.Points
-	}
-	n := 0
-	for _, r := range after {
-		if v, ok := old[r.PlayerID]; !ok || v != r.Points {
-			n++
-		}
-		delete(old, r.PlayerID)
-	}
-	return n + len(old)
-}
-
 // creditedTeams returns the team each player's points go to: the owner of
 // the frozen XI or bench in a frozen round, else the current team.
-func (s *Service) creditedTeams(ctx context.Context, f Fixture, ids []bson.ObjectID) (map[bson.ObjectID]*bson.ObjectID, error) {
-	out := make(map[bson.ObjectID]*bson.ObjectID, len(ids))
+func (s *Service) creditedTeams(ctx context.Context, f Fixture, ids []bson.ObjectID) (map[bson.ObjectID]bson.ObjectID, error) {
+	out := make(map[bson.ObjectID]bson.ObjectID, len(ids))
 	rd, err := s.repo.getRound(ctx, f.AuctionID, f.RoundID)
 	if err != nil {
 		return nil, err
@@ -482,12 +515,11 @@ func (s *Service) creditedTeams(ctx context.Context, f Fixture, ids []bson.Objec
 			return nil, err
 		}
 		for _, l := range ls {
-			tid := l.TeamID
 			for _, id := range l.PlayerIDs {
-				out[id] = &tid
+				out[id] = l.TeamID
 			}
 			for _, id := range l.BenchIDs {
-				out[id] = &tid
+				out[id] = l.TeamID
 			}
 		}
 		return out, nil
@@ -497,7 +529,9 @@ func (s *Service) creditedTeams(ctx context.Context, f Fixture, ids []bson.Objec
 		return nil, err
 	}
 	for id, p := range facts {
-		out[id] = p.teamID()
+		if t := p.teamID(); t != nil {
+			out[id] = *t
+		}
 	}
 	return out, nil
 }
@@ -511,16 +545,27 @@ type MappingInput struct {
 	CricbuzzName *string
 }
 
+// SkippedFixture is a fixture a mapping fix could not re-apply.
+type SkippedFixture struct {
+	FixtureID bson.ObjectID `json:"fixtureId"`
+	Reason    string        `json:"reason"`
+}
+
+// MappingResult is the response of PUT /cricbuzz/mappings.
+type MappingResult struct {
+	Reapplied []bson.ObjectID  `json:"reapplied"`
+	Skipped   []SkippedFixture `json:"skipped"`
+}
+
 // PutMappings stores Cricbuzz ids (and optional names) on players in one
 // transaction, then re-applies every fixture whose unmatched list names one
-// of them, from the cached scorecard only (never a Cricbuzz call). It returns
-// the re-applied fixture ids.
-func (s *Service) PutMappings(ctx context.Context, actorID, auctionID bson.ObjectID, in []MappingInput) ([]bson.ObjectID, error) {
+// of them, from the cached scorecard only (never a Cricbuzz call).
+func (s *Service) PutMappings(ctx context.Context, actorID, auctionID bson.ObjectID, in []MappingInput) (MappingResult, error) {
 	if len(in) == 0 {
-		return nil, apperr.Validation(map[string]string{"mappings": "needs at least one mapping"})
+		return MappingResult{}, apperr.Validation(map[string]string{"mappings": "needs at least one mapping"})
 	}
 	if len(in) > maxMappings {
-		return nil, apperr.Validation(map[string]string{"mappings": fmt.Sprintf("at most %d mappings at a time", maxMappings)})
+		return MappingResult{}, apperr.Validation(map[string]string{"mappings": fmt.Sprintf("at most %d mappings at a time", maxMappings)})
 	}
 	fields := map[string]string{}
 	ids := make(map[bson.ObjectID]int, len(in))
@@ -555,7 +600,7 @@ func (s *Service) PutMappings(ctx context.Context, actorID, auctionID bson.Objec
 		}
 	}
 	if len(fields) > 0 {
-		return nil, apperr.Validation(fields)
+		return MappingResult{}, apperr.Validation(fields)
 	}
 	err := s.tx(ctx, actorID, auctionID, func(ctx context.Context) error {
 		cands, err := s.players.MatchCandidates(ctx, auctionID)
@@ -586,44 +631,48 @@ func (s *Service) PutMappings(ctx context.Context, actorID, auctionID bson.Objec
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return MappingResult{}, err
 	}
 
-	reapplied := []bson.ObjectID{}
+	out := MappingResult{Reapplied: []bson.ObjectID{}, Skipped: []SkippedFixture{}}
 	fs, err := s.repo.fixturesWithUnmatched(ctx, auctionID)
 	if err != nil {
-		return nil, internalErr(err)
+		return MappingResult{}, internalErr(err)
 	}
 	for _, lf := range fs {
 		if lf.CricbuzzMatchID <= 0 || !unmatchedMentions(lf.Unmatched, cbIDs, cbNames) {
 			continue
 		}
-		ok, err := s.reapplyCached(ctx, actorID, auctionID, lf.ID)
+		reason, err := s.reapplyCached(ctx, actorID, auctionID, lf.ID)
 		if err != nil {
 			logx.From(ctx).Warn("season: re-apply after mapping", zap.String("fixtureId", lf.ID.Hex()), zap.Error(err))
+			reason = apperr.As(err).Message
+		}
+		if reason != "" {
+			out.Skipped = append(out.Skipped, SkippedFixture{FixtureID: lf.ID, Reason: reason})
 			continue
 		}
-		if ok {
-			reapplied = append(reapplied, lf.ID)
-		}
+		out.Reapplied = append(out.Reapplied, lf.ID)
 	}
-	return reapplied, nil
+	return out, nil
 }
 
-// reapplyCached re-applies a fixture from its cached complete scorecard; it
-// reports false (no error) when there is no such card.
-func (s *Service) reapplyCached(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID) (bool, error) {
+// reapplyCached re-applies a fixture from its cached complete scorecard. A
+// non-empty reason (no error) means it was skipped.
+func (s *Service) reapplyCached(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID) (string, error) {
 	f, err := s.repo.getFixture(ctx, auctionID, fixtureID)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	card, ok, err := s.cachedScorecard(ctx, f.CricbuzzMatchID)
-	if err != nil || !ok || !card.Complete {
-		return false, err
+	if err != nil {
+		return "", err
 	}
-	err = s.withLease(ctx, f, TriggerMapping, func() error {
-		_, err := s.ingestCard(ctx, actorID, f, card, IngestOptions{Apply: true, Trigger: TriggerMapping})
+	if !ok || !card.Complete {
+		return "No complete scorecard is cached for this fixture. Apply it from Cricbuzz.", nil
+	}
+	return "", s.withLease(ctx, f, TriggerMapping, func(by string) error {
+		_, err := s.ingestCard(ctx, actorID, f, card, IngestOptions{Apply: true, Trigger: TriggerMapping}, by)
 		return err
 	})
-	return err == nil, err
 }

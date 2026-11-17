@@ -363,7 +363,8 @@ func (r *repo) cricbuzzHolders(ctx context.Context, auctionID bson.ObjectID, ids
 
 // setCricbuzzIDs stores the ids in one ordered bulk write: it first zeroes
 // every given player's id (so ids can move between players of the batch),
-// then sets each one and bumps its version. false when a player is missing.
+// then sets each one. The version is not bumped (a mapping is not a profile
+// edit, so open edit forms do not go stale). false when a player is missing.
 func (r *repo) setCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, keys []bson.ObjectID, ids map[bson.ObjectID]int) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -375,7 +376,6 @@ func (r *repo) setCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, keys
 	for _, k := range keys {
 		ops = append(ops, mongo.NewUpdateOneModel().SetFilter(idFilter(auctionID, k)).SetUpdate(bson.D{
 			{Key: "$set", Value: bson.D{{Key: "cricbuzzId", Value: ids[k]}, {Key: "updatedAt", Value: now}}},
-			{Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}},
 		}))
 	}
 	res, err := r.c.BulkWrite(ctx, ops, options.BulkWrite().SetOrdered(true))
@@ -385,8 +385,8 @@ func (r *repo) setCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, keys
 	return res.MatchedCount == int64(2*len(keys)), nil
 }
 
-// setCricbuzzNames stores Cricbuzz names in one bulk write and bumps each
-// version; false when a player is missing.
+// setCricbuzzNames stores Cricbuzz names in one bulk write (no version
+// bump); false when a player is missing.
 func (r *repo) setCricbuzzNames(ctx context.Context, auctionID bson.ObjectID, names map[bson.ObjectID]string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
@@ -395,7 +395,6 @@ func (r *repo) setCricbuzzNames(ctx context.Context, auctionID bson.ObjectID, na
 	for id, n := range names {
 		ops = append(ops, mongo.NewUpdateOneModel().SetFilter(idFilter(auctionID, id)).SetUpdate(bson.D{
 			{Key: "$set", Value: bson.D{{Key: "cricbuzzName", Value: n}, {Key: "updatedAt", Value: now}}},
-			{Key: "$inc", Value: bson.D{{Key: "version", Value: 1}}},
 		}))
 	}
 	res, err := r.c.BulkWrite(ctx, ops)
@@ -403,4 +402,26 @@ func (r *repo) setCricbuzzNames(ctx context.Context, auctionID bson.ObjectID, na
 		return false, err
 	}
 	return res.MatchedCount == int64(len(names)), nil
+}
+
+// claimCricbuzzIDs sets ids only on players that have none, in one bulk
+// write without a version bump. It returns how many players matched; the
+// unique index reports an id another player holds as a duplicate key.
+func (r *repo) claimCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID, ids map[bson.ObjectID]int) (int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	now := mongox.Now()
+	ops := make([]mongo.WriteModel, 0, len(ids))
+	for id, v := range ids {
+		f := idFilter(auctionID, id)
+		f = append(f, bson.E{Key: "cricbuzzId", Value: bson.D{{Key: "$in", Value: bson.A{0, nil}}}})
+		ops = append(ops, mongo.NewUpdateOneModel().SetFilter(f).SetUpdate(bson.D{
+			{Key: "$set", Value: bson.D{{Key: "cricbuzzId", Value: v}, {Key: "updatedAt", Value: now}}},
+		}))
+	}
+	res, err := r.c.BulkWrite(ctx, ops, options.BulkWrite().SetOrdered(false))
+	if err != nil {
+		return 0, err
+	}
+	return res.MatchedCount, nil
 }
