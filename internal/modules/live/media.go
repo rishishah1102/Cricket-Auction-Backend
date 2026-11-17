@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -17,8 +18,17 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/realtime"
 )
 
-// MediaTokenTTL is how long a LiveKit participant token lives.
-const MediaTokenTTL = time.Hour
+// MediaTokenTTL is how long a LiveKit participant token lives. It is short
+// because a token carries the mics-lock state it was minted under: clients
+// fetch a fresh one on every (re)connect and on media.state.
+const MediaTokenTTL = 15 * time.Minute
+
+const (
+	// pingFresh is how long a primary health check answers failover reports.
+	pingFresh = 30 * time.Second
+	// fanoutBudget bounds a whole mute-all or mics-permission run.
+	fanoutBudget = 20 * time.Second
+)
 
 // Media events.
 const (
@@ -49,6 +59,14 @@ type MediaService struct {
 	users UserGetter
 	note  MediaNotifier
 	log   *zap.Logger
+
+	// ping caches the last primary health check, so failover reports from
+	// many clients cost at most one LiveKit call per pingFresh.
+	ping struct {
+		mu  sync.Mutex
+		at  time.Time
+		err error
+	}
 }
 
 // NewMediaService builds the service.
@@ -96,7 +114,20 @@ type mutedData struct {
 	Count int     `json:"count"`
 }
 
-func view(m MediaState) MediaView { return MediaView{Project: m.Project, MicsLocked: m.MicsLocked} }
+// servedProject is the project calls go to: a stored "fallback" whose keys
+// were removed from the config is served as the primary.
+func servedProject(stored string, hasFallback bool) string {
+	if stored == ProjectFallback && hasFallback {
+		return ProjectFallback
+	}
+	return ProjectPrimary
+}
+
+func view(m MediaState, hasFallback bool) MediaView {
+	return MediaView{Project: servedProject(m.Project, hasFallback), MicsLocked: m.MicsLocked}
+}
+
+func (s *MediaService) view(m MediaState) MediaView { return view(m, s.lk.Has(ProjectFallback)) }
 
 // current reads the auction's media state.
 func (s *MediaService) current(ctx context.Context, auctionID bson.ObjectID) (MediaState, error) {
@@ -110,17 +141,37 @@ func (s *MediaService) current(ctx context.Context, auctionID bson.ObjectID) (Me
 // activeProject is the project calls of m go to. A stored project whose keys
 // were removed from the config falls back to the primary.
 func (s *MediaService) activeProject(m MediaState) string {
-	if s.lk.Has(m.Project) {
-		return m.Project
+	return servedProject(m.Project, s.lk.Has(ProjectFallback))
+}
+
+// primaryDown checks the primary with a ListRooms call, cached for
+// pingFresh; concurrent reports wait for one check. A check cut short by the
+// caller's own cancellation is neither cached nor treated as down.
+func (s *MediaService) primaryDown(ctx context.Context) bool {
+	p := &s.ping
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.at.IsZero() && time.Since(p.at) < pingFresh {
+		return p.err != nil
 	}
-	return ProjectPrimary
+	err := s.lk.Ping(ctx, ProjectPrimary)
+	if ctx.Err() != nil {
+		return false
+	}
+	p.at, p.err = time.Now(), err
+	if err != nil {
+		s.log.Warn("livekit primary health check failed", zap.Error(err))
+	}
+	return err != nil
 }
 
 // Token mints a LiveKit token for the member. failedProject reports that the
 // caller could not connect to that project: when it is the auction's current
-// project and that is the primary, the auction moves to the fallback (if
-// configured) and every client is told through media.state. It never moves
-// back on its own.
+// project, that is the primary, the fallback is configured and the server's
+// own health check of the primary fails too, the auction moves to the
+// fallback and every client is told through media.state. The switch is
+// conditional on the stored project, so it happens (and is logged) once. It
+// never moves back on its own.
 func (s *MediaService) Token(ctx context.Context, m auction.Member, userID bson.ObjectID, failedProject string) (MediaToken, error) {
 	if !s.lk.Has(ProjectPrimary) {
 		return MediaToken{}, errMediaUnavailable
@@ -140,16 +191,18 @@ func (s *MediaService) Token(ctx context.Context, m auction.Member, userID bson.
 		return MediaToken{}, err
 	}
 
-	if failedProject == ProjectPrimary && s.activeProject(st) == ProjectPrimary && s.lk.Has(ProjectFallback) {
-		next, err := s.repo.updateMedia(ctx, m.AuctionID,
-			bson.E{Key: "project", Value: ProjectFallback}, bson.E{Key: "micsLocked", Value: false})
+	if failedProject == ProjectPrimary && s.activeProject(st) == ProjectPrimary && s.lk.Has(ProjectFallback) &&
+		s.primaryDown(ctx) {
+		next, switched, err := s.repo.switchProject(ctx, m.AuctionID, ProjectPrimary, ProjectFallback)
 		if err != nil {
 			return MediaToken{}, apperr.Internal(err)
 		}
 		st = next
-		s.note.Notify(ctx, m.AuctionID, realtime.Notice{Kind: realtime.NoticeMedia})
-		s.log.Warn("livekit failover", zap.String("auctionId", m.AuctionID.Hex()),
-			zap.String("userId", userID.Hex()), zap.String("from", ProjectPrimary), zap.String("to", ProjectFallback))
+		if switched {
+			s.note.Notify(ctx, m.AuctionID, realtime.Notice{Kind: realtime.NoticeMedia})
+			s.log.Warn("livekit failover", zap.String("auctionId", m.AuctionID.Hex()),
+				zap.String("userId", userID.Hex()), zap.String("from", ProjectPrimary), zap.String("to", ProjectFallback))
+		}
 	}
 
 	project := s.activeProject(st)
@@ -180,7 +233,12 @@ func (s *MediaService) MuteAll(ctx context.Context, auctionID, by bson.ObjectID)
 		name string
 	)
 	g, gctx := errgroup.WithContext(ctx)
-	g.Go(func() (err error) { n, err = s.lk.MuteMics(gctx, s.activeProject(st), auctionID.Hex()); return err })
+	g.Go(func() (err error) {
+		fctx, cancel := context.WithTimeout(gctx, fanoutBudget)
+		defer cancel()
+		n, err = s.lk.MuteMics(fctx, s.activeProject(st), auctionID.Hex())
+		return err
+	})
 	g.Go(func() error {
 		u, err := s.users.Get(gctx, by)
 		name = u.Name
@@ -207,11 +265,13 @@ func (s *MediaService) SetMics(ctx context.Context, auctionID bson.ObjectID, loc
 		return MicsResult{}, apperr.Internal(err)
 	}
 	s.note.Notify(ctx, auctionID, realtime.Notice{Kind: realtime.NoticeMedia})
-	n, err := s.lk.SetMicPermission(ctx, s.activeProject(st), auctionID.Hex(), !locked)
+	fctx, cancel := context.WithTimeout(ctx, fanoutBudget)
+	defer cancel()
+	n, err := s.lk.SetMicPermission(fctx, s.activeProject(st), auctionID.Hex(), !locked)
 	if err != nil {
 		return MicsResult{}, err
 	}
-	return MicsResult{MediaView: view(st), Updated: n}, nil
+	return MicsResult{MediaView: s.view(st), Updated: n}, nil
 }
 
 // SetProject moves the auction's call to a configured project; clients in
@@ -226,5 +286,5 @@ func (s *MediaService) SetProject(ctx context.Context, auctionID bson.ObjectID, 
 		return MediaView{}, apperr.Internal(err)
 	}
 	s.note.Notify(ctx, auctionID, realtime.Notice{Kind: realtime.NoticeMedia})
-	return view(st), nil
+	return s.view(st), nil
 }

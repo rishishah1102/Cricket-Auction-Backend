@@ -224,6 +224,33 @@ func (r *repo) updateMedia(ctx context.Context, auctionID bson.ObjectID, set, on
 	return m, err
 }
 
+// switchProject moves the auction from project `from` to `to` only while it
+// is still on `from` (an absent doc counts as primary). It reports whether
+// this call made the switch; when it did not, it returns the current state.
+// Concurrent callers therefore switch once, and a stale read can never undo
+// a newer admin choice.
+func (r *repo) switchProject(ctx context.Context, auctionID bson.ObjectID, from, to string) (MediaState, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	var m MediaState
+	err := r.media.FindOneAndUpdate(ctx, bson.D{{Key: "_id", Value: auctionID}, {Key: "project", Value: from}},
+		bson.D{
+			{Key: "$set", Value: bson.D{{Key: "project", Value: to}, {Key: "updatedAt", Value: mongox.Now()}}},
+			{Key: "$setOnInsert", Value: bson.D{{Key: "micsLocked", Value: false}}},
+		},
+		// Upsert only applies when the doc is absent (the default primary
+		// state); a doc on another project makes the insert a duplicate key.
+		options.FindOneAndUpdate().SetUpsert(from == ProjectPrimary).SetReturnDocument(options.After)).Decode(&m)
+	switch {
+	case err == nil:
+		return m, true, nil
+	case mongo.IsDuplicateKeyError(err), errors.Is(err, mongo.ErrNoDocuments):
+		m, err = r.mediaState(ctx, auctionID)
+		return m, false, err
+	}
+	return MediaState{}, false, err
+}
+
 // addUsage adds minutes to the project's tally for month ("2026-11").
 func (r *repo) addUsage(ctx context.Context, project, month string, minutes int64) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)

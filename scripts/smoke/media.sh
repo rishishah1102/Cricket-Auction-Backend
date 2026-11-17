@@ -40,7 +40,7 @@ start() { server_start LIVE_ROOM_IDLE_SECONDS=$IDLE "$@" 3>&-; }
 # start_fallback: the _2 group goes through the environment, not argv.
 start_fallback() {
   export LIVEKIT_URL_2="$LK_URL2" LIVEKIT_API_KEY_2="$LK_KEY" LIVEKIT_API_SECRET_2="$LK_SECRET"
-  start
+  start "$@"
   unset LIVEKIT_URL_2 LIVEKIT_API_KEY_2 LIVEKIT_API_SECRET_2
 }
 
@@ -119,7 +119,7 @@ claim '.video | has("roomAdmin")' false V
 claim '.video.roomJoin and .video.canSubscribe and .video.canPublish' true V
 claim '[.video.canPublishData, .video.canUpdateOwnMetadata]' '[false,false]' V
 claim .attributes '{"role":"member"}' V
-claim '.exp - .nbf' 3600 V
+claim '.exp - .nbf' 900 V
 exp_ms="$(jq -r '.data.expiresAt | sub("\\.[0-9]+";"") | fromdate' <<<"$LAST_BODY")"
 [[ "$exp_ms" == "$(claims | jq .exp)" ]]; check "V expiresAt == claims.exp" $?
 lk_accepts V
@@ -197,10 +197,27 @@ sleep $((IDLE + 3))
 g="$(goroutines_settled)"
 [[ "$g" == "$G0" ]]; check "goroutines back to baseline ($g == $G0)" $?
 
-echo "== failover to the fallback project (restart with _2 keys)"
+echo "== a failover report while the primary is healthy is ignored (restart with _2 keys)"
 server_stop
 start_fallback
 grep -q '"fallback": true' "$SERVER_LOG" || grep -q '"fallback":true' "$SERVER_LOG"; check "server logs livekit fallback:true" $?
+ws_start
+say 'conn A ${TA} ${AID}' 'conn V ${TV} ${AID}' 'check V data.media.project=primary'
+stage H1
+token '{"failedProject":"primary"}' "$TV"
+expect 200 .data.project primary
+[[ "$(jq -r .data.url <<<"$LAST_BODY")" == "$LK_URL" ]]; check "V stays on LIVEKIT_URL (primary ping ok)" $?
+token '{"failedProject":"primary"}' "$TO1"
+expect 200 .data.project primary
+say 'none V media.state 1500' 'close A' 'close V'
+stage H2
+ws_stop
+grep -q 'livekit failover' "$SERVER_LOG"; [[ $? != 0 ]]; check "no failover logged while the primary is healthy" $?
+grep -q 'livekit primary health check failed' "$SERVER_LOG"; [[ $? != 0 ]]; check "no failed health check logged" $?
+
+echo "== failover to the fallback project (restart: primary secret broken, _2 keys real)"
+server_stop
+start_fallback LIVEKIT_API_SECRET=broken-smoke-secret
 ws_start
 say 'conn A ${TA} ${AID}' 'conn V ${TV} ${AID}' 'conn O1 ${TO1} ${AID}' 'check O1 data.media.project=primary'
 stage P1
@@ -236,6 +253,21 @@ stage P4
 token '' "$TV"
 expect 200 .data.project primary
 [[ "$(jq -r .data.url <<<"$LAST_BODY")" == "$LK_URL" ]]; check "V back on LIVEKIT_URL" $?
+
+echo "== concurrent failover reports switch once"
+pids=()
+for t in "$TV" "$TO1" "$TO2" "$TA"; do
+  curl -sS -o /dev/null -X POST -H 'Content-Type: application/json' -H "Authorization: Bearer $t" \
+    --data '{"failedProject":"primary"}' "$API/auctions/$AID/live/media-token" &
+  pids+=($!)
+done
+wait "${pids[@]}"
+say 'expect V media.state data.project=fallback' 'none V media.state 1500'
+stage P5a
+n="$(grep -c 'livekit failover' "$SERVER_LOG")"
+[[ "$n" == 2 ]]; check "4 concurrent reports logged one more failover ($n == 2)" $?
+token '' "$TV"
+expect 200 .data.project fallback
 say 'close A' 'close V' 'close O1'
 stage P5
 ws_stop

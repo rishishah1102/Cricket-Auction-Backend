@@ -164,7 +164,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	hub := realtime.NewHub(log,
 		live.NewFactory(live.EngineDeps{
 			DB: db, Auctions: auctionMod.Service, Teams: teamSvc, Players: playerSvc, Activity: activityRepo, Log: log,
-			MediaConfigured: lk.Has(livekit.Primary),
+			MediaConfigured: lk.Has(livekit.Primary), MediaFallback: lk.Has(livekit.Fallback),
 		}),
 		live.NewAuthorizer(issuer, auctionMod.Members, userSvc),
 		realtime.Options{IdleAfter: cfg.LiveRoomIdle, Origins: cfg.CORSOrigins, Dev: cfg.IsDev()},

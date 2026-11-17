@@ -47,7 +47,7 @@ type PlayerOps interface {
 }
 
 // EngineDeps are the collaborators of every room engine. All are required
-// except MediaConfigured.
+// except MediaConfigured and MediaFallback.
 type EngineDeps struct {
 	DB       *mongo.Database
 	Auctions AuctionOps
@@ -57,6 +57,9 @@ type EngineDeps struct {
 	Log      *zap.Logger
 	// MediaConfigured reports whether a LiveKit project is configured.
 	MediaConfigured bool
+	// MediaFallback reports whether the fallback project is configured; a
+	// stored "fallback" without it is served (and shown) as the primary.
+	MediaFallback bool
 }
 
 // NewFactory returns the realtime.Factory that builds one Engine per room.
@@ -393,7 +396,8 @@ func (e *Engine) Snapshot(p realtime.Peer) any {
 		Teams:      e.snapTeams(),
 		Me: SnapMe{UserID: p.UserID, Role: p.Role, TeamID: p.TeamID, CanBid: e.canBid(p),
 			CanAdmin: p.Role == realtime.RoleAdmin},
-		Media: SnapMedia{Project: e.media.Project, MicsLocked: e.media.MicsLocked, Configured: e.d.MediaConfigured},
+		Media: SnapMedia{Project: servedProject(e.media.Project, e.d.MediaFallback), MicsLocked: e.media.MicsLocked,
+			Configured: e.d.MediaConfigured},
 	}
 }
 
@@ -464,7 +468,7 @@ func (e *Engine) mediaNotice(ctx context.Context) []realtime.Event {
 		return nil
 	}
 	e.media = m
-	return []realtime.Event{{T: EvMediaState, Data: view(m)}}
+	return []realtime.Event{{T: EvMediaState, Data: view(m, e.d.MediaFallback)}}
 }
 
 // Tick runs on the room's housekeeping ticker.

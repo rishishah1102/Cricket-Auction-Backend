@@ -290,7 +290,7 @@ func (c *Client) MuteMics(ctx context.Context, projectName, room string) (int, e
 		TrackSid string `json:"trackSid"`
 		Muted    bool   `json:"muted"`
 	}
-	n, err := c.fanout(len(jobs), func(i int) error {
+	n, err := c.fanout(ctx, len(jobs), func(i int) error {
 		return c.call(ctx, p, "MutePublishedTrack", room,
 			muteReq{Room: room, Identity: jobs[i].identity, TrackSid: jobs[i].sid, Muted: true}, nil)
 	})
@@ -327,7 +327,7 @@ func (c *Client) SetMicPermission(ctx context.Context, projectName, room string,
 	if allowed {
 		perm.CanPublishSources = permMic
 	}
-	return c.fanout(len(ids), func(i int) error {
+	return c.fanout(ctx, len(ids), func(i int) error {
 		return c.call(ctx, p, "UpdateParticipant", room, updateReq{Room: room, Identity: ids[i], Permission: perm}, nil)
 	})
 }
@@ -346,8 +346,9 @@ func (c *Client) Ping(ctx context.Context, projectName string) error {
 
 // fanout runs fn for 0..n-1 with at most callFanout in flight, all finished
 // before it returns. A not_found reply (the participant left) is skipped. It
-// returns how many calls succeeded and the first other error.
-func (c *Client) fanout(n int, fn func(i int) error) (int, error) {
+// stops starting calls once ctx is done or a call has failed, and returns
+// how many calls succeeded and the first error.
+func (c *Client) fanout(ctx context.Context, n int, fn func(i int) error) (int, error) {
 	if n == 0 {
 		return 0, nil
 	}
@@ -358,8 +359,27 @@ func (c *Client) fanout(n int, fn func(i int) error) (int, error) {
 		firstErr error
 		sem      = make(chan struct{}, callFanout)
 	)
-	for i := 0; i < n; i++ {
-		sem <- struct{}{}
+	failed := func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return firstErr != nil
+	}
+	for i := 0; i < n && !failed(); i++ {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+		}
+		if ctx.Err() != nil {
+			mu.Lock()
+			if firstErr == nil {
+				firstErr = ctx.Err()
+			}
+			mu.Unlock()
+			break // a slot taken here is never released; sem is discarded
+		}
+		if failed() { // a call failed while we waited for the slot
+			break
+		}
 		wg.Add(1)
 		go func(i int) { // owned by this call: wg.Wait below
 			defer func() { <-sem; wg.Done() }()
