@@ -309,7 +309,11 @@ func (r *room) handle(m cmd) {
 	case TCall:
 		// Call membership is the room's own state: no handler, no ack. A
 		// disconnect counts as on:false (leave drops the client).
-		if in.On != nil && c.inCall != *in.On {
+		if in.On == nil {
+			r.evict(c, CloseBadMessage, "call needs on:true|false", true)
+			return
+		}
+		if c.inCall != *in.On {
 			c.inCall = *in.On
 			r.presDirty = true
 		}

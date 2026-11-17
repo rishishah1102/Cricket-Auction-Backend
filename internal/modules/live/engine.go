@@ -514,19 +514,24 @@ func (e *Engine) meter(ctx context.Context, now time.Time, inCall int) {
 		}
 		if now.Sub(e.meterFlush) >= usageFlushEvery {
 			e.meterFlush = now
-			e.flushUsage(ctx, now)
+			e.flushUsage(ctx, now, false)
 		}
 	case e.meterOn:
 		e.meterOn = false
-		e.flushUsage(ctx, now)
+		e.flushUsage(ctx, now, true)
 	}
 	e.meterAt = now
 }
 
 // flushUsage writes whole minutes to the served project's monthly tally and
-// keeps the remainder. A failed write keeps everything for the next flush.
-func (e *Engine) flushUsage(ctx context.Context, now time.Time) {
+// keeps the remainder. With final set (the last user left, or the room is
+// closing) the remainder is rounded up too, so short calls are never
+// undercounted. A failed write keeps everything for the next flush.
+func (e *Engine) flushUsage(ctx context.Context, now time.Time, final bool) {
 	mins := e.meterAcc / time.Minute
+	if final && e.meterAcc%time.Minute > 0 {
+		mins++
+	}
 	if mins < 1 {
 		return
 	}
@@ -535,12 +540,12 @@ func (e *Engine) flushUsage(ctx context.Context, now time.Time) {
 		e.log.Warn("call minutes flush failed; will retry", zap.Error(err))
 		return
 	}
-	e.meterAcc -= mins * time.Minute
+	e.meterAcc = max(0, e.meterAcc-mins*time.Minute)
 }
 
 // Close runs once when the room exits.
 func (e *Engine) Close(ctx context.Context) {
 	e.flushTop(ctx)
 	e.flushActivity(ctx)
-	e.flushUsage(ctx, time.Now())
+	e.flushUsage(ctx, time.Now(), true)
 }
