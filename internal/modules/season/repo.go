@@ -35,6 +35,11 @@ func Indexes() []mongox.IndexSpec {
 	return []mongox.IndexSpec{
 		{Collection: collRounds, Models: []mongo.IndexModel{
 			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "number", Value: 1}}, Options: options.Index().SetUnique(true)},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "frozenAt", Value: 1}, {Key: "locksAt", Value: 1}}},
+		}},
+		{Collection: collLineups, Models: []mongo.IndexModel{
+			{Keys: bson.D{{Key: "roundId", Value: 1}, {Key: "teamId", Value: 1}}, Options: options.Index().SetUnique(true)},
+			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "teamId", Value: 1}, {Key: "roundNumber", Value: -1}}},
 		}},
 		{Collection: collFixtures, Models: []mongo.IndexModel{
 			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "number", Value: 1}}, Options: options.Index().SetUnique(true)},

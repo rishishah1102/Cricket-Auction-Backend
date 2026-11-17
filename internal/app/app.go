@@ -146,6 +146,10 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	log.Info("cricbuzz", zap.Bool("enabled", cbClient.Enabled()), zap.Bool("fixtureMode", cbClient.FixtureMode()),
 		zap.Int("monthlyQuota", cfg.Cricbuzz.MonthlyQuota))
 
+	seasonSvc := season.NewService(client, db, auctionMod.Service, userSvc, activityRepo, cbClient.FixtureMode())
+	seasonSvc.BindLineups(playerSvc, teamSvc)
+	playerSvc.SetFreezer(seasonSvc)
+
 	hub := realtime.NewHub(log,
 		live.NewFactory(live.EngineDeps{
 			DB: db, Auctions: auctionMod.Service, Teams: teamSvc, Players: playerSvc, Activity: activityRepo, Log: log,
@@ -183,8 +187,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 				Activity: activityRepo, Players: playerSvc,
 			}), auctionMod.Scoped),
 			season.NewRoutes(season.Deps{
-				DB: db, Auctions: auctionMod.Service, Cricbuzz: cbClient, Meter: cbMeter,
-				Service: season.NewService(client, db, auctionMod.Service, userSvc, activityRepo, cbClient.FixtureMode()),
+				DB: db, Auctions: auctionMod.Service, Cricbuzz: cbClient, Meter: cbMeter, Service: seasonSvc,
 			}, auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {

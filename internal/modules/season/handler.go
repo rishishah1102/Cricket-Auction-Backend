@@ -52,6 +52,52 @@ type fixtureUpdateBody struct {
 	Teams           *[]string  `json:"teams"`
 }
 
+type lineupBody struct {
+	PlayerIDs []string `json:"playerIds"`
+}
+
+func (h *handler) listLineups(c *gin.Context) error {
+	rid, err := pathID(c, "roundId", "round")
+	if err != nil {
+		return err
+	}
+	es, err := h.svc.ListLineups(c.Request.Context(), auction.CurrentMember(c), auction.AuctionID(c), rid)
+	if err != nil {
+		return err
+	}
+	respond.List(c, es, "")
+	return nil
+}
+
+func (h *handler) saveLineup(c *gin.Context) error {
+	rid, err := pathID(c, "roundId", "round")
+	if err != nil {
+		return err
+	}
+	tid, err := pathID(c, "teamId", "team")
+	if err != nil {
+		return err
+	}
+	var b lineupBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	ids := make([]bson.ObjectID, 0, len(b.PlayerIDs))
+	for _, s := range b.PlayerIDs {
+		id, err := bson.ObjectIDFromHex(s)
+		if err != nil {
+			return apperr.Validation(map[string]string{"playerIds": "contains an invalid id"})
+		}
+		ids = append(ids, id)
+	}
+	l, err := h.svc.SaveLineup(c.Request.Context(), auction.CurrentMember(c), auth.UserID(c), auction.AuctionID(c), rid, tid, ids)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, l)
+	return nil
+}
+
 func pathID(c *gin.Context, param, what string) (bson.ObjectID, error) {
 	id, err := bson.ObjectIDFromHex(c.Param(param))
 	if err != nil {

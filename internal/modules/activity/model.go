@@ -38,6 +38,7 @@ const (
 	TypeFixtureCreated = "fixture.created"
 	TypeFixtureUpdated = "fixture.updated"
 	TypeFixtureDeleted = "fixture.deleted"
+	TypeLineupSaved    = "lineup.saved"
 )
 
 // Entry is one activity record.

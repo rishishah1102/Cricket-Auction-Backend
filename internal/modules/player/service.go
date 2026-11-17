@@ -62,6 +62,7 @@ type Service struct {
 	act      *activity.Repo
 	squad    SquadChanger
 	media    *media.Validator
+	freezer  RoundFreezer
 }
 
 // NewService builds the player service.
@@ -362,6 +363,12 @@ func (s *Service) Delete(ctx context.Context, actorID, auctionID, playerID bson.
 // Release undoes a sale: the player goes back to upcoming, the team's purse
 // and squad are restored and the sold count drops.
 func (s *Service) Release(ctx context.Context, actorID, auctionID, playerID bson.ObjectID) (Player, error) {
+	if s.freezer != nil {
+		// A release must never slip under a locked round that is not frozen yet.
+		if err := s.freezer.FreezeDue(ctx, auctionID); err != nil {
+			return Player{}, apperr.As(err)
+		}
+	}
 	var out Player
 	err := mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
 		before, ok, err := s.repo.unsell(ctx, auctionID, playerID)
