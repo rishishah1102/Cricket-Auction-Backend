@@ -13,7 +13,11 @@ Koyeb is the primary host for the backend. The frontend is on Cloudflare Pages.
 | Health check | HTTP `GET /healthz` on port 8080 |
 | Instance | Free (eco) |
 
-The server listens on `$PORT` and defaults to 8080. It handles SIGTERM and finishes in-flight requests within 10 s, so rolling deploys are clean.
+The server listens on `$PORT` and defaults to 8080. It handles SIGTERM: live rooms close their sockets (`1001`, clients reconnect to the new instance) right away and in-flight requests finish within 10 s.
+
+**Don't deploy during a live auction.** Rolling deploys overlap instances for a few seconds, so for that window two rooms can serve one auction. The sale transaction re-checks the latest bid and refuses a sale that disagrees, but bidders see errors and resyncs. Run one instance only.
+
+**Region:** pick the region closest to the MongoDB Atlas cluster (same cloud region if possible); every bid and sale is a round trip to Atlas.
 
 The free instance goes to sleep after 1 hour without traffic and wakes on the next request (a few seconds of cold start). Pointing an uptime pinger at `/healthz` keeps it awake if that matters.
 
@@ -42,6 +46,9 @@ Set these as service environment variables (mark secrets as secrets). The same k
 | `LIVEKIT_URL` | `wss://<project>.livekit.cloud` |
 | `LIVEKIT_API_KEY` | From LiveKit Cloud |
 | `LIVEKIT_API_SECRET` | From LiveKit Cloud |
+| `LIVEKIT_URL_2`, `LIVEKIT_API_KEY_2`, `LIVEKIT_API_SECRET_2` | Optional fallback LiveKit project (a second free account). All three or none; needs the primary group |
+| `LIVEKIT_MONTHLY_MINUTES` | Optional. Participant-minutes budget per project per month (default 5000) |
+| `LIVE_ROOM_IDLE_SECONDS` | Optional. Seconds an empty live room stays in memory (default 120) |
 | `CRICBUZZ_API_KEY` | RapidAPI key |
 | `CRICBUZZ_API_HOST` | RapidAPI host for the Cricbuzz API |
 | `CLOUDINARY_HOST` | `res.cloudinary.com` |

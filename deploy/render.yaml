@@ -5,6 +5,8 @@
 # SMTP (Gmail) works on Koyeb instead; see deploy/KOYEB.md.
 #
 # Free web services sleep after 15 minutes idle; the first request after that is slow.
+# Render deploys overlap instances: don't deploy during a live auction (see README).
+# Pick the region of the MongoDB Atlas cluster.
 # Every value is set in the Render dashboard (sync: false keeps secrets out of git).
 services:
   - type: web
@@ -53,6 +55,17 @@ services:
         sync: false
       - key: LIVEKIT_API_SECRET
         sync: false
+      # Optional fallback LiveKit project: all three or none.
+      - key: LIVEKIT_URL_2
+        sync: false
+      - key: LIVEKIT_API_KEY_2
+        sync: false
+      - key: LIVEKIT_API_SECRET_2
+        sync: false
+      - key: LIVEKIT_MONTHLY_MINUTES
+        value: "5000"
+      - key: LIVE_ROOM_IDLE_SECONDS
+        value: "120"
       - key: CRICBUZZ_API_KEY
         sync: false
       - key: CRICBUZZ_API_HOST
