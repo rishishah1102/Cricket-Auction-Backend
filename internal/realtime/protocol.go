@@ -18,6 +18,7 @@ const (
 	cmdQueue       = 256
 	changedKeep    = time.Minute
 	maxClients     = 300
+	maxPerUser     = 5 // sockets of one user in one room (tabs, devices)
 	readLimit      = 4096
 	handshakeAfter = 5 * time.Second
 	writeTimeout   = 10 * time.Second
@@ -26,6 +27,7 @@ const (
 	tickEvery      = 2 * time.Second
 	snapshotWait   = 3 * time.Second
 	reactEvery     = 500 * time.Millisecond
+	resyncEvery    = time.Second // client resync requests above this rate are dropped
 	floodMaxN      = 20000
 	floodMaxBytes  = 4096
 	floodPace      = 2 * time.Millisecond

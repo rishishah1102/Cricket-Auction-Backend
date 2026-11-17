@@ -189,7 +189,7 @@ func (r *room) kickAll(code websocket.StatusCode, reason string, flush bool) {
 }
 
 func (r *room) join(c *client) {
-	if len(r.clients) >= maxClients {
+	if len(r.clients) >= maxClients || r.socketsOf(c.peer.UserID) >= maxPerUser {
 		c.reply <- CloseUnavailable
 		return
 	}
@@ -203,6 +203,16 @@ func (r *room) join(c *client) {
 	r.presDirty = true
 	c.reply <- 0
 	r.unicast(c, r.snapshotMsg(c.peer))
+}
+
+func (r *room) socketsOf(userID bson.ObjectID) int {
+	n := 0
+	for c := range r.clients {
+		if c.peer.UserID == userID {
+			n++
+		}
+	}
+	return n
 }
 
 func (r *room) leave(c *client) {
@@ -303,7 +313,12 @@ func (r *room) handle(m cmd) {
 	}
 	switch in.T {
 	case TResync:
-		r.unicast(c, r.snapshotMsg(c.peer))
+		// Each snapshot is a full marshal on the room goroutine; extra
+		// requests within resyncEvery are dropped quietly.
+		if now := time.Now(); now.Sub(c.lastResync) >= resyncEvery {
+			c.lastResync = now
+			r.unicast(c, r.snapshotMsg(c.peer))
+		}
 	case TReact:
 		r.react(c, in.Emoji)
 	case TDebug:

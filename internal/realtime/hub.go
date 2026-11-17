@@ -376,7 +376,12 @@ func (h *Hub) Snapshot(ctx context.Context, auctionID bson.ObjectID, p Peer) (js
 			case b := <-req.reply:
 				return b, nil
 			case <-r.done:
-				return nil, busy
+				select { // the reply may have landed just before done closed
+				case b := <-req.reply:
+					return b, nil
+				default:
+					return nil, busy
+				}
 			case <-ctx.Done():
 				return nil, busy.WithCause(ctx.Err())
 			}

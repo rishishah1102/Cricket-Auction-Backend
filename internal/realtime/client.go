@@ -31,8 +31,9 @@ type client struct {
 	reply chan websocket.StatusCode
 
 	// room-owned
-	lastReact time.Time
-	inCall    bool
+	lastReact  time.Time
+	lastResync time.Time
+	inCall     bool
 }
 
 func newClient(conn *websocket.Conn, p Peer, log *zap.Logger) *client {
