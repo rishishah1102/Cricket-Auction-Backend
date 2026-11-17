@@ -100,10 +100,18 @@ func (e *Engine) Handle(ctx context.Context, p realtime.Peer, in *realtime.Inbou
 	if p.Role != realtime.RoleAdmin {
 		return nil, false, apperr.Forbidden()
 	}
+	// A pending lots.top cache write goes out first, on its own short budget,
+	// so it can never eat into or fail the op. Ops that rewrite the lot
+	// themselves skip it. Task 5: sold/unsold must write lots.top explicitly
+	// (closeLot with the top) and skip this flush too.
+	if in.Op != OpSkip {
+		e.flushTop(ctx)
+	} else {
+		e.topDirty = false
+	}
 	ctx, cancel := context.WithTimeout(dbCtx(ctx), opBudget)
 	defer cancel()
 
-	e.flushTop(ctx) // an earlier bid's cache write goes before this op changes the lot
 	pre := e.stateOf()
 	var (
 		ev  []realtime.Event

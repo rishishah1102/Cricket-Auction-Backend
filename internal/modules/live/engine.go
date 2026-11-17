@@ -85,10 +85,11 @@ type Engine struct {
 	bids       []Bid          // the open lot's live bids, oldest first
 	lastClosed *LastClosed
 
-	lastSet   string // set of the last lot's player; NextPlayer's currentSet
-	lastSetOK bool   // lastSet is known
-	acts      []activity.Item
-	topDirty  bool // lots.top of the open lot is behind e.lot.Top
+	lastSet      string // set of the last lot's player; NextPlayer's currentSet
+	lastSetOK    bool   // lastSet is known
+	acts         []activity.Item
+	topDirty     bool // lots.top of the open lot is behind e.lot.Top
+	bidSinceTick bool // a bid or undo arrived since the last tick
 }
 
 var _ realtime.Handler = (*Engine)(nil)
@@ -380,7 +381,11 @@ func (e *Engine) Notice(context.Context, realtime.Notice) []realtime.Event { ret
 
 // Tick runs on the room's housekeeping ticker.
 func (e *Engine) Tick(ctx context.Context, _ time.Time, _ int) {
-	e.flushTop(ctx)
+	if e.bidSinceTick {
+		e.bidSinceTick = false // debounce: flush once bidding pauses for a tick
+	} else {
+		e.flushTop(ctx)
+	}
 	e.flushActivity(ctx)
 }
 
