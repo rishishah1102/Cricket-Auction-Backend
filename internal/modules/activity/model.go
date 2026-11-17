@@ -31,6 +31,13 @@ const (
 	TypeLotSold           = "lot.sold"
 	TypeLotUnsold         = "lot.unsold"
 	TypeLotSaleUndone     = "lot.sale_undone"
+
+	TypeRoundCreated   = "round.created"
+	TypeRoundUpdated   = "round.updated"
+	TypeRoundDeleted   = "round.deleted"
+	TypeFixtureCreated = "fixture.created"
+	TypeFixtureUpdated = "fixture.updated"
+	TypeFixtureDeleted = "fixture.deleted"
 )
 
 // Entry is one activity record.

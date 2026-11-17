@@ -120,7 +120,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	auctionMod := auction.NewModule(auction.Deps{
 		Client: client, DB: db, Users: userSvc, Activity: activityRepo,
 		PurseSyncer: teamSvc, Teams: teamSvc, TeamNames: teamSvc,
-		Ensurer: players, Cascader: cascaders{players, teamSvc}, Media: images,
+		Ensurer: players, Cascader: cascaders{players, teamSvc, season.NewCascade(db)}, Media: images,
 	}, requireAuth)
 	teamSvc.Bind(auctionMod.Service, auctionMod.Members)
 	playerSvc := player.NewService(player.Deps{
@@ -184,6 +184,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 			}), auctionMod.Scoped),
 			season.NewRoutes(season.Deps{
 				DB: db, Auctions: auctionMod.Service, Cricbuzz: cbClient, Meter: cbMeter,
+				Service: season.NewService(client, db, auctionMod.Service, userSvc, activityRepo, cbClient.FixtureMode()),
 			}, auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {

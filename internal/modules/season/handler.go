@@ -9,9 +9,13 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"go.mongodb.org/mongo-driver/v2/bson"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	httpx "github.com/rishishah1102/Cricket-Auction-Backend/internal/http"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/cricbuzz"
 )
 
@@ -19,6 +23,174 @@ type handler struct {
 	cb    *cricbuzz.Client
 	meter *Meter
 	repo  *repo
+	svc   *Service
+}
+
+type roundCreateBody struct {
+	Name    string    `json:"name" binding:"required"`
+	LocksAt time.Time `json:"locksAt" binding:"required"`
+}
+
+type roundUpdateBody struct {
+	Name    *string    `json:"name"`
+	LocksAt *time.Time `json:"locksAt"`
+}
+
+type fixtureCreateBody struct {
+	RoundID         string    `json:"roundId" binding:"required"`
+	Title           string    `json:"title"`
+	StartsAt        time.Time `json:"startsAt" binding:"required"`
+	CricbuzzMatchID int       `json:"cricbuzzMatchId"`
+	Teams           []string  `json:"teams"`
+}
+
+type fixtureUpdateBody struct {
+	RoundID         *string    `json:"roundId"`
+	Title           *string    `json:"title"`
+	StartsAt        *time.Time `json:"startsAt"`
+	CricbuzzMatchID *int       `json:"cricbuzzMatchId"`
+	Teams           *[]string  `json:"teams"`
+}
+
+func pathID(c *gin.Context, param, what string) (bson.ObjectID, error) {
+	id, err := bson.ObjectIDFromHex(c.Param(param))
+	if err != nil {
+		return bson.ObjectID{}, apperr.NotFound(what)
+	}
+	return id, nil
+}
+
+func bodyID(hex, field string) (bson.ObjectID, error) {
+	id, err := bson.ObjectIDFromHex(hex)
+	if err != nil {
+		return bson.ObjectID{}, apperr.Validation(map[string]string{field: "is not a valid id"})
+	}
+	return id, nil
+}
+
+func (h *handler) listRounds(c *gin.Context) error {
+	rs, err := h.svc.ListRounds(c.Request.Context(), auction.AuctionID(c))
+	if err != nil {
+		return err
+	}
+	respond.List(c, rs, "")
+	return nil
+}
+
+func (h *handler) createRound(c *gin.Context) error {
+	var b roundCreateBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	r, err := h.svc.CreateRound(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), b.Name, b.LocksAt)
+	if err != nil {
+		return err
+	}
+	respond.Created(c, r)
+	return nil
+}
+
+func (h *handler) updateRound(c *gin.Context) error {
+	id, err := pathID(c, "roundId", "round")
+	if err != nil {
+		return err
+	}
+	var b roundUpdateBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	r, err := h.svc.UpdateRound(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id,
+		RoundPatch{Name: b.Name, LocksAt: b.LocksAt})
+	if err != nil {
+		return err
+	}
+	respond.OK(c, r)
+	return nil
+}
+
+func (h *handler) deleteRound(c *gin.Context) error {
+	id, err := pathID(c, "roundId", "round")
+	if err != nil {
+		return err
+	}
+	if err := h.svc.DeleteRound(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id); err != nil {
+		return err
+	}
+	respond.NoContent(c)
+	return nil
+}
+
+func (h *handler) listFixtures(c *gin.Context) error {
+	var roundID *bson.ObjectID
+	if q := c.Query("roundId"); q != "" {
+		id, err := bodyID(q, "roundId")
+		if err != nil {
+			return err
+		}
+		roundID = &id
+	}
+	fs, err := h.svc.ListFixtures(c.Request.Context(), auction.AuctionID(c), roundID)
+	if err != nil {
+		return err
+	}
+	respond.List(c, fs, "")
+	return nil
+}
+
+func (h *handler) createFixture(c *gin.Context) error {
+	var b fixtureCreateBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	rid, err := bodyID(b.RoundID, "roundId")
+	if err != nil {
+		return err
+	}
+	f, err := h.svc.CreateFixture(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), FixtureInput{
+		RoundID: rid, Title: b.Title, StartsAt: b.StartsAt, CricbuzzMatchID: b.CricbuzzMatchID, Teams: b.Teams,
+	})
+	if err != nil {
+		return err
+	}
+	respond.Created(c, f)
+	return nil
+}
+
+func (h *handler) updateFixture(c *gin.Context) error {
+	id, err := pathID(c, "fixtureId", "fixture")
+	if err != nil {
+		return err
+	}
+	var b fixtureUpdateBody
+	if err := httpx.BindJSON(c, &b); err != nil {
+		return err
+	}
+	p := FixturePatch{Title: b.Title, StartsAt: b.StartsAt, CricbuzzMatchID: b.CricbuzzMatchID, Teams: b.Teams}
+	if b.RoundID != nil {
+		rid, err := bodyID(*b.RoundID, "roundId")
+		if err != nil {
+			return err
+		}
+		p.RoundID = &rid
+	}
+	f, err := h.svc.UpdateFixture(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id, p)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, f)
+	return nil
+}
+
+func (h *handler) deleteFixture(c *gin.Context) error {
+	id, err := pathID(c, "fixtureId", "fixture")
+	if err != nil {
+		return err
+	}
+	if err := h.svc.DeleteFixture(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id); err != nil {
+		return err
+	}
+	respond.NoContent(c)
+	return nil
 }
 
 // mapErr turns Cricbuzz client errors into API errors.
