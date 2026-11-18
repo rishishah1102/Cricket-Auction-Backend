@@ -119,3 +119,10 @@ func rulesEqual(a, b Rules) bool {
 	}
 	return true
 }
+
+// withoutOverseasCap lifts the overseas cap: local auctions have no overseas
+// players, so the cap is set to the squad size and can never bind.
+func withoutOverseasCap(r Rules) Rules {
+	r.OverseasMax = r.SquadMax
+	return r
+}
