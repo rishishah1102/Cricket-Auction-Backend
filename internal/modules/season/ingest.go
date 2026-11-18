@@ -237,7 +237,8 @@ type IngestOptions struct {
 	Refresh         bool
 	OverwriteManual bool
 	Hash            string // apply only: the previewed card's hash; a different card is PREVIEW_STALE
-	Trigger         string // admin|mapping (later: cron, lazy, ticker)
+	Trigger         string // admin|mapping|cron|lazy|ticker
+	Recheck         bool   // the one automatic correction re-check: marks the fixture rechecked
 }
 
 // IngestRow is one matched player in a preview.
@@ -325,6 +326,9 @@ func (s *Service) IngestFixture(ctx context.Context, actorID, auctionID, fixture
 		out.FromCache = fromCache
 		return err
 	})
+	if err == nil && o.Apply {
+		s.RefreshNextDue(ctx, auctionID)
+	}
 	return out, err
 }
 
@@ -393,6 +397,9 @@ func (s *Service) ingestCard(ctx context.Context, actorID bson.ObjectID, f Fixtu
 			if cur.RecheckAt == nil { // the first complete scorecard schedules the one re-check
 				p.fixtureSet = append(p.fixtureSet,
 					bson.E{Key: "recheckAt", Value: card.FetchedAt.Add(recheckAfter)}, bson.E{Key: "rechecked", Value: false})
+			}
+			if o.Recheck {
+				p.fixtureSet = append(p.fixtureSet, bson.E{Key: "rechecked", Value: true})
 			}
 			p.fixtureUnset = bson.D{{Key: "syncNote", Value: ""}}
 			p.claims = newCricbuzzIDs(matched)

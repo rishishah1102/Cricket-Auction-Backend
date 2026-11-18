@@ -2,7 +2,9 @@ package season
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,6 +26,90 @@ type handler struct {
 	meter *Meter
 	repo  *repo
 	svc   *Service
+
+	syncer     *Syncer
+	cronSecret []byte
+}
+
+// kick starts the lazy background sync check alongside a read and returns a
+// func that joins it, so the check never outlives the request and a read
+// reports sync.running truthfully.
+func (h *handler) kick(c *gin.Context) func() {
+	if h.syncer == nil {
+		return func() {}
+	}
+	ctx, aid := c.Request.Context(), auction.AuctionID(c)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.syncer.MaybeKick(ctx, aid)
+	}()
+	return func() { <-done }
+}
+
+func (h *handler) running(aid bson.ObjectID) bool {
+	return h.syncer != nil && h.syncer.Running(aid)
+}
+
+// longRequest lifts the server's 30 s write deadline for one inline sync
+// (several fixtures can take longer on a slow database).
+func longRequest(c *gin.Context) {
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(syncWriteDeadline))
+}
+
+// sync runs the auction's due fixtures inline (admin "Sync now").
+func (h *handler) sync(c *gin.Context) error {
+	longRequest(c)
+	rep, err := h.syncer.SyncAuction(c.Request.Context(), auction.AuctionID(c), TriggerAdmin)
+	switch {
+	case errors.Is(err, ErrRunning):
+		c.JSON(http.StatusAccepted, gin.H{"data": gin.H{"running": true}})
+		return nil
+	case errors.Is(err, ErrStopping):
+		return apperr.New(http.StatusServiceUnavailable, apperr.UpstreamUnavailable, "The server is restarting. Try again in a moment.")
+	case err != nil:
+		return err
+	}
+	respond.OK(c, rep)
+	return nil
+}
+
+type statusView struct {
+	SyncState
+	Running bool  `json:"running"`
+	Usage   Usage `json:"usage"`
+}
+
+func (h *handler) syncStatus(c *gin.Context) error {
+	ctx, aid := c.Request.Context(), auction.AuctionID(c)
+	st, err := h.svc.SyncStatus(ctx, aid)
+	if err != nil {
+		return err
+	}
+	u, err := h.meter.Usage(ctx)
+	if err != nil {
+		return apperr.Internal(err)
+	}
+	respond.OK(c, statusView{SyncState: st, Running: h.running(aid), Usage: u})
+	return nil
+}
+
+// cron is the external scheduler's entry point. Anything but the right
+// secret is a plain 404, so the route's existence is not revealed.
+func (h *handler) cron(c *gin.Context) error {
+	if subtle.ConstantTimeCompare([]byte(c.GetHeader("X-Cron-Secret")), h.cronSecret) != 1 {
+		return apperr.NotFound("route")
+	}
+	longRequest(c)
+	rep, err := h.syncer.SyncDue(c.Request.Context(), TriggerCron)
+	if errors.Is(err, ErrStopping) {
+		return apperr.New(http.StatusServiceUnavailable, apperr.UpstreamUnavailable, "The server is restarting. Try again in a moment.")
+	}
+	if err != nil {
+		return err
+	}
+	respond.OK(c, rep)
+	return nil
 }
 
 type roundCreateBody struct {
@@ -123,6 +209,8 @@ func bodyID(hex, field string) (bson.ObjectID, error) {
 }
 
 func (h *handler) listRounds(c *gin.Context) error {
+	wait := h.kick(c)
+	defer wait()
 	rs, err := h.svc.ListRounds(c.Request.Context(), auction.AuctionID(c))
 	if err != nil {
 		return err
@@ -183,6 +271,8 @@ func (h *handler) listFixtures(c *gin.Context) error {
 		}
 		roundID = &id
 	}
+	wait := h.kick(c)
+	defer wait()
 	fs, err := h.svc.ListFixtures(c.Request.Context(), auction.AuctionID(c), roundID)
 	if err != nil {
 		return err
@@ -352,10 +442,13 @@ func (h *handler) getPoints(c *gin.Context) error {
 }
 
 func (h *handler) standings(c *gin.Context) error {
+	wait := h.kick(c)
 	st, err := h.svc.Standings(c.Request.Context(), auction.AuctionID(c))
+	wait()
 	if err != nil {
 		return err
 	}
+	st.Sync.Running = h.running(auction.AuctionID(c))
 	respond.OK(c, st)
 	return nil
 }

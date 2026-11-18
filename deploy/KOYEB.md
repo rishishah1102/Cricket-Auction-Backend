@@ -44,6 +44,9 @@ Set these as service environment variables (mark secrets as secrets). The same k
 | `LIVEKIT_API_SECRET` | From LiveKit Cloud |
 | `CRICBUZZ_API_KEY` | RapidAPI key |
 | `CRICBUZZ_API_HOST` | RapidAPI host for the Cricbuzz API |
+| `CRICBUZZ_MONTHLY_QUOTA` | Your RapidAPI plan's monthly limit minus a margin. Default `90` (free plan: 100) |
+| `SEASON_CRON_SECRET` | Optional, 32+ random bytes. Enables `POST /api/v1/internal/season/sync` for an external cron; the endpoint is off (404) when empty |
+| `SEASON_SYNC_EVERY_MINUTES` | In-process season sync ticker. Default `30`, `0` turns it off |
 | `CLOUDINARY_HOST` | `res.cloudinary.com` |
 
 ## Email
@@ -51,6 +54,10 @@ Set these as service environment variables (mark secrets as secrets). The same k
 Koyeb allows outbound SMTP, so Gmail works: `MAIL_PROVIDER=smtp` plus the four `SMTP_*` keys above.
 
 Render's free plan blocks SMTP ports. If you move there, switch to `MAIL_PROVIDER=brevo` and set `BREVO_API_KEY` and a verified `MAIL_FROM`. See `deploy/render.yaml`.
+
+## Season sync
+
+Koyeb's free instance sleeps after 1 hour without traffic, so the in-process ticker (`SEASON_SYNC_EVERY_MINUTES`) is a bonus, not a guarantee. During the season, point a free external cron (for example cron-job.org) at `POST https://<your-app>.koyeb.app/api/v1/internal/season/sync` with the header `X-Cron-Secret: <SEASON_CRON_SECRET>` every 30 minutes and a 60 s timeout. It also wakes the instance. Between cron runs, opening standings triggers a background sync at most every 30 minutes per auction, and admins can press "Sync now". Quota math: about 1 Cricbuzz call per match plus at most 1 correction re-check, so a 74-match season is about 150 calls; set `CRICBUZZ_MONTHLY_QUOTA` to your plan's limit minus a margin.
 
 ## Check the deploy
 

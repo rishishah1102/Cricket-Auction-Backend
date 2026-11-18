@@ -49,7 +49,7 @@ All keys are listed, with comments, in `.env.example`.
 | Auth | `JWT_SECRET`, `OTP_SECRET` (32+ random bytes each) |
 | Email | `MAIL_PROVIDER` (`smtp`, `brevo`, `log`), `MAIL_FROM`, `MAIL_FROM_NAME`, `BREVO_API_KEY`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` |
 | LiveKit | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
-| Points | `CRICBUZZ_API_KEY`, `CRICBUZZ_API_HOST` |
+| Points | `CRICBUZZ_API_KEY`, `CRICBUZZ_API_HOST`, `CRICBUZZ_MONTHLY_QUOTA`, `SEASON_CRON_SECRET`, `SEASON_SYNC_EVERY_MINUTES` |
 | Images | `CLOUDINARY_HOST` |
 
 ## Live room
@@ -77,6 +77,19 @@ One actor (goroutine) per live auction owns its clients and state; state is rebu
 **Keep-warm.** Render sleeps without inbound HTTP, so the external `/healthz` monitor stays. Clients reconnect and resync either way.
 
 **Client notes (Plan 5).** Viewer video is capped at 360p / 15 fps. The client leaves the call after 5 minutes with the tab hidden (and sends `call on:false`). LiveKit is lazy-loaded. After a token or connection error the client retries `POST /live/media-token` with `failedProject`, which lets the server fail over to the fallback project.
+
+## Season
+
+Fantasy auctions score players per real match. Admins create rounds and fixtures, owners set an XI per round, and points come from Cricbuzz (via RapidAPI) or are typed in by hand. Manual rows beat Cricbuzz rows unless an admin overwrites them.
+
+**How scheduled sync works on sleeping hosts.** Render free sleeps after 15 min idle, so an in-process ticker cannot be relied on. Configure a free external cron (for example cron-job.org) to `POST https://<host>/api/v1/internal/season/sync` with header `X-Cron-Secret: <secret>` every 30 min during the season. The first request wakes the instance (cold start up to about 30 s; set the cron's timeout to 60 s). The response is a report `{processed, applied, corrected, pending, remaining, notes, quotaExhausted}`; `remaining > 0` means more fixtures are due and the cron may call again. Between cron runs, any user opening standings, rounds or fixtures triggers a background sync at most every 30 min per auction, and admins can press "Sync now" (`POST /auctions/:id/season/sync`, `GET /auctions/:id/season/status`). All triggers share per-fixture leases and are idempotent. On Koyeb, which does not sleep soon, the in-process ticker (`SEASON_SYNC_EVERY_MINUTES`, default 30, 0 turns it off) also helps, but nothing depends on it.
+
+- The cron endpoint exists only when `SEASON_CRON_SECRET` is set (32+ bytes, for example `openssl rand -base64 36`). A wrong or missing secret returns 404, the same as an unknown route.
+- A fixture is due 3 h 30 min after its start. It is tried at most every 30 min and at most 6 times while the match is still in progress. One correction re-check runs 12 h after the first complete scorecard. A run handles at most 5 fixtures within 25 s.
+- Each fixture commits on its own under a 60 s lease, so a crash or sleep loses at most the fixture in flight; its lease expires and the next run redoes it.
+- On shutdown the syncer stops first (waits up to 4 s), then the live hub, then MongoDB.
+
+**Quota math.** About 1 Cricbuzz call per match when synced after completion, plus at most 1 correction re-check, plus in-progress retries only when a match overruns. A 74-match season is about 150 calls. The recent-matches helper costs 1 call per 30 min of admin use. Every call is reserved on a monthly meter before it is sent and never refunded. RapidAPI's free plan allows 100 calls a month, so set `CRICBUZZ_MONTHLY_QUOTA` to your plan's limit minus a margin (default 90). When the meter is full, syncs stop with a note and points can still be entered by hand.
 
 ## Smoke tests
 

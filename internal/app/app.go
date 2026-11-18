@@ -63,6 +63,7 @@ func (cs cascaders) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID
 
 // Shutdown budgets for cleanup (main's http.Server.Shutdown runs before it).
 const (
+	syncShutdownBudget    = 5 * time.Second
 	hubShutdownBudget     = 4 * time.Second
 	mongoDisconnectBudget = 4 * time.Second
 )
@@ -152,6 +153,10 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	playerSvc.SetFreezer(seasonSvc)
 	seasonSvc.BindIngest(cbClient, cbMeter, playerSvc, cfg.Season.LeaseTTL)
 
+	syncer := season.NewSyncer(season.SyncDeps{Ctx: ctx, Svc: seasonSvc, Log: log},
+		season.SyncOptions{Every: cfg.Season.SyncEvery, LeaseTTL: cfg.Season.LeaseTTL})
+	syncer.Start(ctx)
+
 	var lkProjects []livekit.Project
 	if l := cfg.LiveKit; l.Configured() {
 		lkProjects = append(lkProjects, livekit.Project{Name: livekit.Primary, URL: l.URL, APIKey: l.APIKey, APISecret: l.APISecret})
@@ -175,6 +180,11 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	playerSvc.SetNotifier(hub)
 	mongoCleanup := cleanup
 	cleanup = func(ctx context.Context) {
+		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), syncShutdownBudget)
+		if err := syncer.Shutdown(sctx); err != nil {
+			log.Error("season sync shutdown", zap.Error(err))
+		}
+		scancel()
 		// Rooms announce server.restarting and close their sockets before
 		// Mongo goes away. The hub and the disconnect each get their own
 		// budget, so slow socket closes cannot starve the disconnect.
@@ -206,6 +216,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 			}), auctionMod.Scoped),
 			season.NewRoutes(season.Deps{
 				DB: db, Auctions: auctionMod.Service, Cricbuzz: cbClient, Meter: cbMeter, Service: seasonSvc,
+				Syncer: syncer, CronSecret: cfg.Season.CronSecret,
 			}, auctionMod.Scoped),
 		},
 		Ready: func(ctx context.Context) error {
