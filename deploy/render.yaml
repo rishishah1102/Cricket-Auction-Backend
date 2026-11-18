@@ -70,5 +70,16 @@ services:
         sync: false
       - key: CRICBUZZ_API_HOST
         sync: false
+      # Your RapidAPI plan's monthly limit minus a margin (free plan: 100).
+      - key: CRICBUZZ_MONTHLY_QUOTA
+        sync: false
+      # 32+ random bytes. Point a free external cron (cron-job.org) at
+      # POST https://<host>/api/v1/internal/season/sync with header
+      # X-Cron-Secret every 30 min during the season; the free instance sleeps,
+      # so the in-process ticker cannot be relied on.
+      - key: SEASON_CRON_SECRET
+        sync: false
+      - key: SEASON_SYNC_EVERY_MINUTES
+        sync: false
       - key: CLOUDINARY_HOST
         sync: false

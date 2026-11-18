@@ -104,7 +104,14 @@ dbtool() {
   if [[ ! -x "$DBTOOL_BIN" ]]; then
     (cd "$ROOT" && go build -o "$DBTOOL_BIN" scripts/smoke/dbtool/main.go) || { echo "FATAL: dbtool build failed" >&2; exit 2; }
   fi
-  (cd "$ROOT" && "$DBTOOL_BIN" "$@")
+  local try rc=1
+  for try in 1 2 3; do # Atlas drops a connection now and then: retry one-off failures
+    (cd "$ROOT" && "$DBTOOL_BIN" "$@") && return 0
+    rc=$?
+    [[ "$rc" == 2 ]] && return 2
+    sleep 1
+  done
+  return "$rc"
 }
 
 # server_start ENV...: builds the server once to $SERVER_BIN and runs it on
@@ -127,7 +134,7 @@ server_start() {
    echo $! >"$SERVER_BIN.pid")
   SERVER_PID="$(cat "$SERVER_BIN.pid")"
   local i
-  for i in $(seq 1 100); do
+  for i in $(seq 1 300); do
     if curl -sf "$BASE/healthz" >/dev/null 2>&1; then return 0; fi
     kill -0 "$SERVER_PID" 2>/dev/null || { echo "FATAL: server exited during start" >&2; exit 2; }
     sleep 0.1

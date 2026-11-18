@@ -22,6 +22,7 @@ type repo struct {
 	scores   *mongo.Collection
 	players  *mongo.Collection
 	cards    *mongo.Collection
+	state    *mongo.Collection
 }
 
 func newRepo(db *mongo.Database) *repo {
@@ -30,7 +31,7 @@ func newRepo(db *mongo.Database) *repo {
 		rounds: db.Collection(collRounds), fixtures: db.Collection(collFixtures),
 		lineups: db.Collection(collLineups), points: db.Collection(collPoints),
 		scores: db.Collection(collScores), players: db.Collection(collPlayers),
-		cards: db.Collection(collScorecards),
+		cards: db.Collection(collScorecards), state: db.Collection(collState),
 	}
 }
 
@@ -64,6 +65,7 @@ func Indexes() []mongox.IndexSpec {
 					SetPartialFilterExpression(bson.D{{Key: "cricbuzzMatchId", Value: bson.D{{Key: "$gt", Value: 0}}}}),
 			},
 			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "startsAt", Value: 1}}},
+			{Keys: bson.D{{Key: "status", Value: 1}, {Key: "rechecked", Value: 1}, {Key: "recheckAt", Value: 1}}},
 		}},
 	}
 }
@@ -82,6 +84,9 @@ func (c *Cascade) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID) 
 		if _, err := c.db.Collection(name).DeleteMany(ctx, bson.D{{Key: "auctionId", Value: auctionID}}); err != nil {
 			return err
 		}
+	}
+	if _, err := c.db.Collection(collState).DeleteOne(ctx, bson.D{{Key: "_id", Value: auctionID}}); err != nil {
+		return err
 	}
 	return nil
 }

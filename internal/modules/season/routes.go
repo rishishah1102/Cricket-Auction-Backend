@@ -16,6 +16,9 @@ type Deps struct {
 	Cricbuzz *cricbuzz.Client
 	Meter    *Meter
 	Service  *Service
+
+	Syncer     *Syncer
+	CronSecret []byte // empty: the cron endpoint is not registered
 }
 
 // Routes mounts the season endpoints under the auction-scoped group.
@@ -27,7 +30,7 @@ type Routes struct {
 
 // NewRoutes returns the registrar; scoped is auction.Module.Scoped.
 func NewRoutes(d Deps, scoped func(*gin.RouterGroup) *gin.RouterGroup) *Routes {
-	return &Routes{h: &handler{cb: d.Cricbuzz, meter: d.Meter, repo: newRepo(d.DB), svc: d.Service}, auctions: d.Auctions, scoped: scoped}
+	return &Routes{h: &handler{cb: d.Cricbuzz, meter: d.Meter, repo: newRepo(d.DB), svc: d.Service, syncer: d.Syncer, cronSecret: d.CronSecret}, auctions: d.Auctions, scoped: scoped}
 }
 
 // Register mounts the routes: admin-only, fantasy auctions only.
@@ -35,6 +38,9 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	admin := auction.RequireRole(auction.RoleAdmin)
 	fantasy := requireFantasy(r.auctions)
 	s := r.scoped(api)
+	if len(r.h.cronSecret) > 0 && r.h.syncer != nil {
+		api.POST("/internal/season/sync", httpx.H(r.h.cron))
+	}
 	s.GET("/cricbuzz/matches", admin, fantasy, httpx.H(r.h.matches))
 	s.GET("/cricbuzz/usage", admin, fantasy, httpx.H(r.h.usage))
 
@@ -52,6 +58,8 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.GET("/fixtures/:fixtureId/points", fantasy, httpx.H(r.h.getPoints))
 	s.POST("/fixtures/:fixtureId/points/cricbuzz", admin, fantasy, httpx.H(r.h.cricbuzzPoints))
 	s.PUT("/cricbuzz/mappings", admin, fantasy, httpx.H(r.h.putMappings))
+	s.POST("/season/sync", admin, fantasy, httpx.H(r.h.sync))
+	s.GET("/season/status", admin, fantasy, httpx.H(r.h.syncStatus))
 	s.GET("/standings", fantasy, httpx.H(r.h.standings))
 	s.GET("/standings/players", fantasy, httpx.H(r.h.playerStandings))
 }

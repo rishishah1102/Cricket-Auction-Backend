@@ -283,6 +283,9 @@ func (s *Service) CreateFixture(ctx context.Context, actorID, auctionID bson.Obj
 		out, err = s.createFixture(ctx, auctionID, in)
 		return err
 	})
+	if err == nil {
+		s.RefreshNextDue(ctx, auctionID)
+	}
 	return out, mapFixtureDup(err)
 }
 
@@ -407,6 +410,9 @@ func (s *Service) UpdateFixture(ctx context.Context, actorID, auctionID, fixture
 		out, err = s.updateFixture(ctx, auctionID, fixtureID, p)
 		return err
 	})
+	if err == nil {
+		s.RefreshNextDue(ctx, auctionID)
+	}
 	return out, mapFixtureDup(err)
 }
 
@@ -427,7 +433,11 @@ func (s *Service) deleteFixtureTx(ctx context.Context, auctionID, fixtureID bson
 
 // DeleteFixture removes a fixture and its points, then recomputes its round.
 func (s *Service) DeleteFixture(ctx context.Context, actorID, auctionID, fixtureID bson.ObjectID) error {
-	return s.tx(ctx, actorID, auctionID, func(ctx context.Context) error {
+	err := s.tx(ctx, actorID, auctionID, func(ctx context.Context) error {
 		return s.deleteFixtureTx(ctx, auctionID, fixtureID)
 	})
+	if err == nil {
+		s.RefreshNextDue(ctx, auctionID)
+	}
+	return err
 }
