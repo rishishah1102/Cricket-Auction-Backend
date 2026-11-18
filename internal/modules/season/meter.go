@@ -110,6 +110,8 @@ func (m *Meter) Usage(ctx context.Context) (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	u.Calls, u.UpstreamRemaining, u.Exhausted = d.Calls, d.UpstreamRemaining, d.Exhausted
+	u.Calls, u.UpstreamRemaining = d.Calls, d.UpstreamRemaining
+	// Reserve refuses at calls >= quota, so usage must say exhausted there too.
+	u.Exhausted = d.Exhausted || d.Calls >= m.quota
 	return u, nil
 }

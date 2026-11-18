@@ -333,6 +333,10 @@ func (s *Service) updateFixture(ctx context.Context, auctionID, fixtureID bson.O
 			fields["startsAt"] = startsBeforeLock(rd)["startsAt"]
 		} else {
 			set = append(set, bson.E{Key: "startsAt", Value: startsAt})
+			if !startsAt.Equal(f.StartsAt) {
+				// A moved match is due again on its new time.
+				set = append(set, bson.E{Key: "syncAttempts", Value: 0}, bson.E{Key: "syncNote", Value: ""})
+			}
 		}
 	}
 	if moving {
@@ -363,7 +367,9 @@ func (s *Service) updateFixture(ctx context.Context, auctionID, fixtureID bson.O
 			set = append(set, bson.E{Key: "cricbuzzMatchId", Value: *p.CricbuzzMatchID},
 				// The old match's sync facts no longer apply.
 				bson.E{Key: "scorecardHash", Value: ""}, bson.E{Key: "unmatched", Value: []UnmatchedName{}},
-				bson.E{Key: "recheckAt", Value: nil}, bson.E{Key: "rechecked", Value: false})
+				bson.E{Key: "recheckAt", Value: nil}, bson.E{Key: "rechecked", Value: false},
+				// A corrected match id gets a fresh set of sync attempts.
+				bson.E{Key: "syncAttempts", Value: 0}, bson.E{Key: "syncNote", Value: ""}, bson.E{Key: "lastSyncAt", Value: nil})
 			// Teams are filled from the cache only when the fixture has none.
 			if *p.CricbuzzMatchID > 0 && p.Teams == nil && len(teams) == 0 {
 				m, ok, err := s.cachedMatch(ctx, *p.CricbuzzMatchID)

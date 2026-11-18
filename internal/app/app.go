@@ -181,21 +181,25 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 	auctionMod.Members.SetNotifier(hub)
 	teamSvc.SetNotifier(hub)
 	playerSvc.SetNotifier(hub)
-	// Drain order: stop the season syncer (it may be mid-transaction), then
-	// rooms announce server.restarting and close their sockets (1001), all
-	// before Mongo goes away. Each step gets its own budget, so a slow step
-	// cannot starve the next or the disconnect.
+	// Drain: the season syncer stops (it may be mid-transaction) while rooms
+	// announce server.restarting and close their sockets (1001), side by side
+	// and each on its own budget, all before Mongo goes away.
 	drain := func(ctx context.Context) {
-		sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), syncShutdownBudget)
-		if err := syncer.Shutdown(sctx); err != nil {
-			log.Error("season sync shutdown", zap.Error(err))
-		}
-		scancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			sctx, scancel := context.WithTimeout(context.WithoutCancel(ctx), syncShutdownBudget)
+			defer scancel()
+			if err := syncer.Shutdown(sctx); err != nil {
+				log.Error("season sync shutdown", zap.Error(err))
+			}
+		}()
 		hctx, hcancel := context.WithTimeout(context.WithoutCancel(ctx), hubShutdownBudget)
 		defer hcancel()
 		if err := hub.Shutdown(hctx); err != nil {
 			log.Error("live hub shutdown", zap.Error(err))
 		}
+		<-done
 	}
 	mongoCleanup := cleanup
 	cleanup = func(ctx context.Context) {

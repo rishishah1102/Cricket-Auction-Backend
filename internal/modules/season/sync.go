@@ -150,9 +150,9 @@ func (r *repo) dueFixtures(ctx context.Context, auctionID *bson.ObjectID, now ti
 		}
 		out = append(out, part...)
 	}
-	// merge the two sorted lists by start time
+	// merge the two sorted lists: first scores, then re-checks
 	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j].StartsAt.Before(out[j-1].StartsAt); j-- {
+		for j := i; j > 0 && candBefore(out[j], out[j-1]); j-- {
 			out[j], out[j-1] = out[j-1], out[j]
 		}
 	}
@@ -160,6 +160,15 @@ func (r *repo) dueFixtures(ctx context.Context, auctionID *bson.ObjectID, now ti
 		out = out[:maxCandidates]
 	}
 	return out, nil
+}
+
+// candBefore orders first scores ahead of re-checks, so a capped run spends
+// quota on a match nobody has seen yet; then oldest start first.
+func candBefore(a, b candidate) bool {
+	if a.kind != b.kind {
+		return a.kind == dueMatch
+	}
+	return a.StartsAt.Before(b.StartsAt)
 }
 
 // acquireDue takes a fixture's lease only while it is still due, and returns
@@ -486,6 +495,9 @@ func (s *Syncer) Kick(aid bson.ObjectID) {
 // MaybeKick kicks a background sync when the auction has something due and
 // has not synced for 30 minutes. It never waits for the sync.
 func (s *Syncer) MaybeKick(ctx context.Context, aid bson.ObjectID) {
+	// A read never waits long on this check.
+	ctx, cancel := context.WithTimeout(ctx, kickCheckTimeout)
+	defer cancel()
 	st, err := s.svc.repo.getState(ctx, aid)
 	if err != nil {
 		logx.From(ctx).Debug("season: read sync state", zap.Error(err))
@@ -500,6 +512,9 @@ func (s *Syncer) MaybeKick(ctx context.Context, aid bson.ObjectID) {
 	}
 	s.Kick(aid)
 }
+
+// kickCheckTimeout caps the lazy check a read waits for.
+const kickCheckTimeout = time.Second
 
 // Shutdown cancels all sync work and waits for it (at most 4 s).
 func (s *Syncer) Shutdown(ctx context.Context) error {

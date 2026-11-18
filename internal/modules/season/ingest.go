@@ -157,6 +157,9 @@ type cardResult struct {
 // card is never replaced by an incomplete one; such a refresh returns the
 // cached card. Concurrent misses for one match share one fetch. Cricbuzz
 // errors are returned unchanged for cricbuzzErr.
+// cardFetchTimeout bounds one shared scorecard fetch.
+const cardFetchTimeout = 15 * time.Second
+
 func (s *Service) getScorecard(ctx context.Context, matchID int, force bool) (scorecardDoc, bool, error) {
 	key := s.cardKey(matchID)
 	cached, ok, err := s.repo.getCard(ctx, key)
@@ -170,6 +173,10 @@ func (s *Service) getScorecard(ctx context.Context, matchID int, force bool) (sc
 		return scorecardDoc{}, false, cricbuzz.ErrNotConfigured
 	}
 	v, err, _ := s.cardFlight.Do(fmt.Sprint(key), func() (any, error) {
+		// Shared by every waiter: one caller hanging up must not cancel a
+		// fetch whose quota is already spent, nor fail the others.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cardFetchTimeout)
+		defer cancel()
 		card, err := s.cb.Scorecard(ctx, matchID)
 		if err != nil {
 			return nil, err
@@ -352,6 +359,9 @@ func (s *Service) ingestCard(ctx context.Context, actorID bson.ObjectID, f Fixtu
 		}
 		build := func(in *roundInputs) (*pointsPlan, error) {
 			cur := in.f
+			if cur.Lease == nil || cur.Lease.By != leaseBy {
+				return nil, apperr.New(http.StatusConflict, apperr.SyncInProgress, "This fixture is being synced right now. Try again in a minute.")
+			}
 			if cur.CricbuzzMatchID != f.CricbuzzMatchID {
 				return nil, apperr.Conflict("This fixture's Cricbuzz match changed. Refresh and try again.")
 			}
