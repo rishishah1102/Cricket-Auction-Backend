@@ -26,6 +26,11 @@ func Indexes() []mongox.IndexSpec {
 			Collection: auctionsColl,
 			Models: []mongo.IndexModel{
 				{Keys: bson.D{{Key: "code", Value: 1}}, Options: options.Index().SetUnique(true)},
+				{
+					Keys: bson.D{{Key: "registration.link.token", Value: 1}},
+					Options: options.Index().SetUnique(true).SetPartialFilterExpression(
+						bson.D{{Key: "registration.link.token", Value: bson.D{{Key: "$gt", Value: ""}}}}),
+				},
 			},
 		},
 		{

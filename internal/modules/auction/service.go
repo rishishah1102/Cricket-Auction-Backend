@@ -75,6 +75,7 @@ type Service struct {
 	ensurer MemberPlayerEnsurer
 	cascade Cascader
 	media   *media.Validator
+	answers AnswerChecker
 }
 
 func newService(d Deps, r *repo, m *membersRepo) *Service {

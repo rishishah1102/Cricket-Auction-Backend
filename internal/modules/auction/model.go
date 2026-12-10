@@ -94,9 +94,12 @@ type Auction struct {
 	Rules       Rules         `bson:"rules" json:"rules"`
 	LiveState   *LiveState    `bson:"liveState,omitempty" json:"liveState"`
 	Counts      Counts        `bson:"counts" json:"counts"`
-	Version     int64         `bson:"version" json:"version"`
-	CreatedAt   time.Time     `bson:"createdAt" json:"createdAt"`
-	UpdatedAt   time.Time     `bson:"updatedAt" json:"updatedAt"`
+	// Registration is the local-auction sign-up form and link; served only
+	// through the registration endpoints.
+	Registration *Registration `bson:"registration,omitempty" json:"-"`
+	Version      int64         `bson:"version" json:"version"`
+	CreatedAt    time.Time     `bson:"createdAt" json:"createdAt"`
+	UpdatedAt    time.Time     `bson:"updatedAt" json:"updatedAt"`
 }
 
 // Member links a user (or a pending invite) to an auction.

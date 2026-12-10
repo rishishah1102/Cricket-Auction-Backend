@@ -44,4 +44,8 @@ func (m *Module) Register(api *gin.RouterGroup) {
 	s.POST("/members", admin, httpx.H(m.h.invite))
 	s.PATCH("/members/:memberId", admin, httpx.H(m.h.updateMember))
 	s.DELETE("/members/:memberId", admin, httpx.H(m.h.removeMember))
+	s.GET("/registration", httpx.H(m.h.getRegistration))
+	s.PUT("/registration/form", admin, httpx.H(m.h.saveForm))
+	s.PUT("/registration/link", admin, httpx.H(m.h.setLink))
+	s.POST("/registration/link/rotate", admin, httpx.H(m.h.rotateLink))
 }
