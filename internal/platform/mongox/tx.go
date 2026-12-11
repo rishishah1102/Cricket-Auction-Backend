@@ -3,6 +3,7 @@ package mongox
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -12,7 +13,8 @@ import (
 
 const (
 	txBudget        = 15 * time.Second
-	txMaxAttempts   = 3 // whole-transaction runs on TransientTransactionError
+	txMaxAttempts   = 10 // whole-transaction runs on TransientTransactionError
+	txBackoffStep   = 40 * time.Millisecond
 	txCommitRetries = 3 // extra commit attempts on UnknownTransactionCommitResult
 	txAbortBudget   = 2 * time.Second
 )
@@ -44,6 +46,7 @@ func WithTx(ctx context.Context, c *mongo.Client, fn func(ctx context.Context) e
 		if err := fn(mongo.NewSessionContext(ctx, sess)); err != nil {
 			abort(ctx, sess)
 			if attempt < txMaxAttempts && ctx.Err() == nil && hasLabel(err, "TransientTransactionError") {
+				backoff(ctx, attempt)
 				continue
 			}
 			return err
@@ -68,6 +71,7 @@ func WithTx(ctx context.Context, c *mongo.Client, fn func(ctx context.Context) e
 				continue
 			}
 			if attempt < txMaxAttempts && hasLabel(err, "TransientTransactionError") {
+				backoff(ctx, attempt)
 				break
 			}
 			return err
@@ -81,6 +85,19 @@ func abort(ctx context.Context, sess *mongo.Session) {
 	actx, c := context.WithTimeout(context.WithoutCancel(ctx), txAbortBudget)
 	defer c()
 	_ = sess.AbortTransaction(actx)
+}
+
+// backoff waits a jittered, growing delay before a transaction rerun, so
+// writers that collided on one document (an auction's counters) spread out
+// instead of colliding again.
+func backoff(ctx context.Context, attempt int) {
+	d := time.Duration(attempt)*txBackoffStep + time.Duration(rand.Int64N(int64(txBackoffStep)*int64(attempt)))
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
+	}
 }
 
 func hasLabel(err error, label string) bool {

@@ -173,6 +173,11 @@ func knownType(t string) bool {
 	return false
 }
 
+// reservedID reports the ids kept for the built-in questions.
+func reservedID(id string) bool {
+	return id == QName || id == QEmail || id == QRole || id == QPhoto
+}
+
 func newQuestionID() string {
 	b := make([]byte, 4)
 	_, _ = rand.Read(b)
@@ -205,7 +210,7 @@ func ValidateForm(next, cur Form) (Form, error) {
 		count[q.Type]++
 		if q.Builtin() {
 			q.ID = q.Type
-		} else if _, ok := old[q.ID]; !ok || q.ID == "" {
+		} else if _, ok := old[q.ID]; !ok || q.ID == "" || reservedID(q.ID) || old[q.ID].Builtin() {
 			q.ID = newQuestionID()
 		}
 		if seen[q.ID] {

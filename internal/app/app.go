@@ -39,6 +39,10 @@ func (l *latePlayers) EnsureForMember(ctx context.Context, auctionID bson.Object
 	return l.svc.EnsureForMember(ctx, auctionID, u)
 }
 
+func (l *latePlayers) BackfillEmail(ctx context.Context, userID bson.ObjectID, email string) error {
+	return l.svc.BackfillEmail(ctx, userID, email)
+}
+
 func (l *latePlayers) DeleteByAuction(ctx context.Context, auctionID bson.ObjectID) error {
 	return l.svc.DeleteByAuction(ctx, auctionID)
 }

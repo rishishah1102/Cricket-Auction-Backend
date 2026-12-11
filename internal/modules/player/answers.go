@@ -244,15 +244,23 @@ func (s *Service) BuildRegistered(a auction.Auction, in map[string]any) (Player,
 	if p.Email, ok = NormEmail(p.Email); !ok {
 		fields["email"] = "must be a valid email address"
 	}
-	if q, has := byID[auction.QRole]; has && q.Required && p.Role == "" && fields["role"] == "" {
+	byType := func(t string) (auction.Question, bool) {
+		for _, q := range form.Questions {
+			if q.Type == t {
+				return q, true
+			}
+		}
+		return auction.Question{}, false
+	}
+	if q, has := byType(auction.QRole); has && q.Required && p.Role == "" && fields["role"] == "" {
 		fields["role"] = "is required"
 	}
-	if q, has := byID[auction.QPhoto]; has && q.Required && p.PhotoURL == "" {
+	if q, has := byType(auction.QPhoto); has && q.Required && p.PhotoURL == "" {
 		fields["photo"] = "is required"
 	} else if p.PhotoURL != "" && !s.media.Valid(p.PhotoURL) {
 		fields["photo"] = s.media.Message()
 	}
-	if _, has := byID[auction.QPhoto]; !has {
+	if _, has := byType(auction.QPhoto); !has {
 		p.PhotoURL = ""
 	}
 	answers, af := CheckAnswers(form, custom, false)

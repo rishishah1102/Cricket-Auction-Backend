@@ -30,6 +30,8 @@ type TeamPurseSyncer interface {
 // MemberPlayerEnsurer idempotently creates the player linked to a member of a local auction.
 type MemberPlayerEnsurer interface {
 	EnsureForMember(ctx context.Context, auctionID bson.ObjectID, u user.User) error
+	// BackfillEmail gives the user's member-players that lack an email this one.
+	BackfillEmail(ctx context.Context, userID bson.ObjectID, email string) error
 }
 
 // Cascader deletes everything an auction owns in another module.
@@ -351,6 +353,9 @@ func (s *Service) OnSignIn(ctx context.Context, userID bson.ObjectID, email stri
 	bound, err := s.members.bindAllInvites(ctx, userID, strings.ToLower(email))
 	if err != nil {
 		return err
+	}
+	if err := s.ensurer.BackfillEmail(ctx, userID, email); err != nil {
+		logx.From(ctx).Warn("player email backfill failed", zap.Error(err))
 	}
 	if len(bound) == 0 {
 		return nil

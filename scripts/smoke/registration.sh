@@ -20,7 +20,7 @@ login "smoke.ra.$TS@example.com"; TA="$TOKEN"
 login "smoke.ro.$TS@example.com"; TO="$TOKEN"
 
 req POST /auctions '{"name":"Reg Smoke Club","kind":"local"}' "$TA"; expect 201
-AID="$(jq -r .data.id <<<"$LAST_BODY")"
+AID="$(jq -r .data.id <<<"$LAST_BODY")"; ACODE="$(jq -r .data.code <<<"$LAST_BODY")"
 req POST /auctions '{"name":"Reg Smoke IPL","kind":"fantasy"}' "$TA"; expect 201
 FID="$(jq -r .data.id <<<"$LAST_BODY")"
 
@@ -132,6 +132,26 @@ dbtool set auctions "$AID" '{"status":"live"}'
 pub GET "$TOK2"; expect 200 .data.status started
 pub POST "$TOK2" "{\"answers\":{\"name\":\"Live Guy\",\"email\":\"live.$TS@example.com\",\"$HAND\":\"Left\"}}"; expect 410 .error.fields.reason started
 dbtool set auctions "$AID" '{"status":"draft"}'
+
+echo "== review: built-in ids are reserved for built-in questions"
+req GET "/auctions/$AID/registration" "" "$TA"; FV="$(jq -r .data.form.version <<<"$LAST_BODY")"
+CRAFT="$(jq -c '[.data.form.questions[] | select(.type != "role")] + [{"id":"role","label":"Fake","type":"text","required":true}]' <<<"$LAST_BODY")"
+req PUT "/auctions/$AID/registration/form" "{\"questions\":$CRAFT,\"version\":$FV}" "$TA"
+expect 200 '[.data.questions[] | select(.label == "Fake") | .id == "role"] | any' false
+
+echo "== review: joining member gets email; backfilled on sign-in; taken email does not block join"
+login "smoke.rj.$TS@example.com"; TJ="$TOKEN"
+req POST /auctions/join "{\"code\":\"$ACODE\"}" "$TJ"; expect 200
+req GET "/auctions/$AID/players?q=smoke.rj" "" "$TA"
+JP="$(jq -r '.data[0].id' <<<"$LAST_BODY")"
+expect 200 '.data[0].email' "smoke.rj.$TS@example.com"
+dbtool set players "$JP" '{"email":""}'
+login "smoke.rj.$TS@example.com"
+req GET "/auctions/$AID/players/$JP" "" "$TA"; expect 200 .data.email "smoke.rj.$TS@example.com"
+JV="$(jq -r .data.version <<<"$LAST_BODY")"
+req PATCH "/auctions/$AID/players/$JP" "{\"version\":$JV,\"email\":\"smoke.rk.$TS@example.com\"}" "$TA"; expect 200
+login "smoke.rk.$TS@example.com"; TK="$TOKEN"
+req POST /auctions/join "{\"code\":\"$ACODE\"}" "$TK"; expect 200
 
 echo
 echo "passed $PASSED  failed $FAILED"

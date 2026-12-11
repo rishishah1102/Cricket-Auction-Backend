@@ -12,6 +12,7 @@ import (
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
@@ -582,21 +583,37 @@ func (s *Service) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, 
 		// A racing caller is serialised by the auction write lock inside
 		// insertNext; the driver's retry then finds the winner here.
 		exists, err := s.repo.existsForUser(ctx, auctionID, u.ID)
-		if err != nil || exists {
+		if err != nil {
 			return err
 		}
 		email := ""
 		if a.Kind == auction.KindLocal {
 			email, _ = NormEmail(u.Email)
+		}
+		if exists {
+			// Members who became players before emails existed get theirs now,
+			// unless another player already holds it.
+			if email != "" && !s.emailTaken(ctx, auctionID, email) {
+				_, err = s.repo.c.UpdateOne(ctx,
+					bson.D{{Key: "auctionId", Value: auctionID}, {Key: "userId", Value: uid},
+						{Key: "email", Value: bson.D{{Key: "$in", Value: bson.A{nil, ""}}}}},
+					bson.D{{Key: "$set", Value: bson.D{{Key: "email", Value: email}}}})
+			}
+			return err
+		}
+		if email != "" {
 			// Someone who registered through the link and later joined is
 			// the same player: link the account instead of adding a twin.
-			if email != "" {
-				res, err := s.repo.c.UpdateOne(ctx,
-					bson.D{{Key: "auctionId", Value: auctionID}, {Key: "email", Value: email}, {Key: "userId", Value: bson.D{{Key: "$exists", Value: false}}}},
-					bson.D{{Key: "$set", Value: bson.D{{Key: "userId", Value: uid}}}})
-				if err != nil || res.MatchedCount > 0 {
-					return err
-				}
+			res, err := s.repo.c.UpdateOne(ctx,
+				bson.D{{Key: "auctionId", Value: auctionID}, {Key: "email", Value: email}, {Key: "userId", Value: bson.D{{Key: "$exists", Value: false}}}},
+				bson.D{{Key: "$set", Value: bson.D{{Key: "userId", Value: uid}}}})
+			if err != nil || res.MatchedCount > 0 {
+				return err
+			}
+			// Held by a player linked to another account (an admin typed it):
+			// add this member without an email rather than failing the join.
+			if s.emailTaken(ctx, auctionID, email) {
+				email = ""
 			}
 		}
 		p := Player{Email: email,
@@ -747,4 +764,37 @@ func (s *Service) InsertRegistered(ctx context.Context, p *Player) error {
 func (s *Service) RecordRegistered(ctx context.Context, p Player) {
 	s.act.Record(ctx, p.AuctionID, bson.NilObjectID, activity.TypePlayerRegistered,
 		bson.M{"name": p.Name, "number": p.Number, "actorName": p.Name})
+}
+
+// BackfillEmail sets email on the user's member-players (local auctions)
+// that have none, skipping auctions where another player already holds it.
+// Runs on sign-in so members who joined before emails existed get theirs.
+func (s *Service) BackfillEmail(ctx context.Context, userID bson.ObjectID, email string) error {
+	email, ok := NormEmail(email)
+	if !ok {
+		return nil
+	}
+	cur, err := s.repo.c.Find(ctx, bson.D{{Key: "userId", Value: userID},
+		{Key: "email", Value: bson.D{{Key: "$in", Value: bson.A{nil, ""}}}}},
+		options.Find().SetProjection(bson.D{{Key: "auctionId", Value: 1}}).SetLimit(200))
+	if err != nil {
+		return err
+	}
+	var rows []struct {
+		ID        bson.ObjectID `bson:"_id"`
+		AuctionID bson.ObjectID `bson:"auctionId"`
+	}
+	if err := cur.All(ctx, &rows); err != nil {
+		return err
+	}
+	for _, r := range rows {
+		if s.emailTaken(ctx, r.AuctionID, email) {
+			continue
+		}
+		if _, err := s.repo.c.UpdateOne(ctx, bson.D{{Key: "_id", Value: r.ID}},
+			bson.D{{Key: "$set", Value: bson.D{{Key: "email", Value: email}}}}); err != nil && !mongox.IsDuplicateKey(err) {
+			return err
+		}
+	}
+	return nil
 }
