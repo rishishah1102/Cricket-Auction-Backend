@@ -37,6 +37,11 @@ func Indexes() []mongox.IndexSpec {
 			},
 			{Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "nameLower", Value: 1}}},
 			{
+				Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "email", Value: 1}},
+				Options: options.Index().SetUnique(true).SetPartialFilterExpression(
+					bson.D{{Key: "email", Value: bson.D{{Key: "$gt", Value: ""}}}}),
+			},
+			{
 				Keys: bson.D{{Key: "auctionId", Value: 1}, {Key: "cricbuzzId", Value: 1}},
 				Options: options.Index().SetUnique(true).SetPartialFilterExpression(
 					bson.D{{Key: "cricbuzzId", Value: bson.D{{Key: "$gt", Value: 0}}}}),

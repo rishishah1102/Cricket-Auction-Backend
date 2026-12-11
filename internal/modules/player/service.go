@@ -3,6 +3,7 @@ package player
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"sort"
 	"strconv"
@@ -128,13 +129,18 @@ func (s *Service) insertNext(ctx context.Context, p *Player) error {
 // validateInput checks the rules shared by Create and the Excel import and
 // returns the trimmed name and parsed role.
 func validateInput(in Input, mv *media.Validator) (string, cricket.Role, map[string]string) {
+	return validateInputKind(in, mv, false)
+}
+
+// validateInputKind is validateInput where a local auction may leave the role empty.
+func validateInputKind(in Input, mv *media.Validator, local bool) (string, cricket.Role, map[string]string) {
 	fields := map[string]string{}
 	name := strings.TrimSpace(in.Name)
 	if !validName(name) {
 		fields["name"] = "must be 2 to 100 characters"
 	}
 	role, ok := cricket.ParseRole(in.Role)
-	if !ok {
+	if !ok && !(local && strings.TrimSpace(in.Role) == "") {
 		fields["role"] = "must be one of: batter, bowler, allrounder, keeper"
 	}
 	if in.PhotoURL != "" && !mv.Valid(in.PhotoURL) {
@@ -145,13 +151,25 @@ func validateInput(in Input, mv *media.Validator) (string, cricket.Role, map[str
 
 // Create adds a player to the auction with the next number.
 func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, in Input) (Player, error) {
-	name, role, fields := validateInput(in, s.media)
-	if len(fields) > 0 {
-		return Player{}, apperr.Validation(fields)
-	}
 	a, err := s.auctions.Get(ctx, auctionID)
 	if err != nil {
 		return Player{}, err
+	}
+	local := a.Kind == auction.KindLocal
+	name, role, fields := validateInputKind(in, s.media, local)
+	var email string
+	var answers map[string]any
+	if local {
+		var ok bool
+		if email, ok = NormEmail(in.Email); !ok {
+			fields["email"] = "must be a valid email address"
+		}
+		var af map[string]string
+		answers, af = CheckAnswers(a.RegForm(), in.Answers, false)
+		maps.Copy(fields, af)
+	}
+	if len(fields) > 0 {
+		return Player{}, apperr.Validation(fields)
 	}
 	base := a.Rules.BasePrice
 	if in.BasePrice != nil {
@@ -168,7 +186,16 @@ func (s *Service) Create(ctx context.Context, actorID, auctionID bson.ObjectID, 
 			Set: in.Set, RealTeam: in.RealTeam, Stats: in.Stats, PhotoURL: in.PhotoURL,
 			CricbuzzName: in.CricbuzzName, Status: StatusUpcoming, Version: 1, CreatedAt: now, UpdatedAt: now,
 		}
+		if local {
+			p.Email, p.Answers, p.Source = email, answers, SourceAdmin
+			if len(p.Answers) == 0 {
+				p.Answers = nil
+			}
+		}
 		err = mongox.WithTx(ctx, s.client, func(ctx context.Context) error { return s.insertNext(ctx, &p) })
+		if local && mongox.IsDuplicateKey(err) && s.emailTaken(ctx, auctionID, email) {
+			return Player{}, apperr.Validation(map[string]string{"email": ErrEmailTaken})
+		}
 		if err == nil {
 			s.record(ctx, auctionID, actorID, activity.TypePlayerCreated, bson.M{"name": p.Name, "number": p.Number})
 			return p, nil
@@ -242,10 +269,15 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 			add("nameLower", strings.ToLower(name))
 		}
 	}
+	a, err := s.auctions.Get(ctx, auctionID)
+	if err != nil {
+		return Player{}, err
+	}
+	local := a.Kind == auction.KindLocal
 	var newRole cricket.Role
 	if patch.Role != nil {
 		r, ok := cricket.ParseRole(*patch.Role)
-		if !ok {
+		if !ok && !(local && strings.TrimSpace(*patch.Role) == "") {
 			fields["role"] = "must be one of: batter, bowler, allrounder, keeper"
 		} else {
 			newRole = r
@@ -253,6 +285,19 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 	}
 	if patch.PhotoURL != nil && *patch.PhotoURL != "" && !s.media.Valid(*patch.PhotoURL) {
 		fields["photoUrl"] = s.media.Message()
+	}
+	var email string
+	var answers map[string]any
+	if local && patch.Email != nil {
+		var ok bool
+		if email, ok = NormEmail(*patch.Email); !ok {
+			fields["email"] = "must be a valid email address"
+		}
+	}
+	if local && patch.Answers != nil {
+		var af map[string]string
+		answers, af = CheckAnswers(a.RegForm(), patch.Answers, true)
+		maps.Copy(fields, af)
 	}
 	if len(fields) > 0 {
 		return Player{}, apperr.Validation(fields)
@@ -325,6 +370,21 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 	if patch.PhotoURL != nil {
 		add("photoUrl", *patch.PhotoURL)
 	}
+	if local && patch.Email != nil {
+		add("email", email)
+	}
+	if local && patch.Answers != nil {
+		merged := map[string]any{}
+		maps.Copy(merged, cur.Answers)
+		for k, v := range answers {
+			if v == nil {
+				delete(merged, k)
+			} else {
+				merged[k] = v
+			}
+		}
+		add("answers", merged)
+	}
 	if patch.Stats != nil {
 		add("stats", *patch.Stats)
 	}
@@ -334,6 +394,9 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID, playerID bson.
 	out, err := s.repo.updateVersioned(ctx, auctionID, playerID, patch.Version, set, restricted)
 	if errors.Is(err, errVersion) {
 		return Player{}, apperr.Conflict("")
+	}
+	if mongox.IsDuplicateKey(err) && local && patch.Email != nil && s.emailTaken(ctx, auctionID, email) {
+		return Player{}, apperr.Validation(map[string]string{"email": ErrEmailTaken})
 	}
 	if mongox.IsDuplicateKey(err) && patch.CricbuzzID != nil {
 		return Player{}, s.mappingConflict(ctx, auctionID, *patch.CricbuzzID)
@@ -522,7 +585,21 @@ func (s *Service) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, 
 		if err != nil || exists {
 			return err
 		}
-		p := Player{
+		email := ""
+		if a.Kind == auction.KindLocal {
+			email, _ = NormEmail(u.Email)
+			// Someone who registered through the link and later joined is
+			// the same player: link the account instead of adding a twin.
+			if email != "" {
+				res, err := s.repo.c.UpdateOne(ctx,
+					bson.D{{Key: "auctionId", Value: auctionID}, {Key: "email", Value: email}, {Key: "userId", Value: bson.D{{Key: "$exists", Value: false}}}},
+					bson.D{{Key: "$set", Value: bson.D{{Key: "userId", Value: uid}}}})
+				if err != nil || res.MatchedCount > 0 {
+					return err
+				}
+			}
+		}
+		p := Player{Email: email,
 			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, NameLower: strings.ToLower(name),
 			Role: role, BattingStyle: u.Profile.BattingStyle, BowlingStyle: bowling,
 			BasePrice: a.Rules.BasePrice, PhotoURL: u.PhotoURL, UserID: &uid, Status: StatusUpcoming,
@@ -649,4 +726,25 @@ func (s *Service) ClaimCricbuzzIDs(ctx context.Context, auctionID bson.ObjectID,
 		return ErrCricbuzzClaim
 	}
 	return nil
+}
+
+// emailTaken reports whether a player of the auction already has email.
+func (s *Service) emailTaken(ctx context.Context, auctionID bson.ObjectID, email string) bool {
+	n, err := s.repo.c.CountDocuments(ctx, bson.D{{Key: "auctionId", Value: auctionID}, {Key: "email", Value: email}})
+	return err == nil && n > 0
+}
+
+// InsertRegistered inserts a player who signed up through the registration
+// link. Call it inside the caller's transaction (which also claimed the slot).
+func (s *Service) InsertRegistered(ctx context.Context, p *Player) error {
+	now := mongox.Now()
+	p.ID, p.Status, p.Version, p.CreatedAt, p.UpdatedAt = bson.NewObjectID(), StatusUpcoming, 1, now, now
+	p.NameLower, p.Source = strings.ToLower(p.Name), SourceRegistration
+	return s.insertNext(ctx, p)
+}
+
+// RecordRegistered writes the activity line for a registration.
+func (s *Service) RecordRegistered(ctx context.Context, p Player) {
+	s.act.Record(ctx, p.AuctionID, bson.NilObjectID, activity.TypePlayerRegistered,
+		bson.M{"name": p.Name, "number": p.Number, "actorName": p.Name})
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auth"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/live"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/player"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/registration"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/season"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
@@ -133,6 +134,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 		Squad: teamSvc, Media: images,
 	})
 	players.svc = playerSvc
+	auctionMod.Service.SetAnswerChecker(playerSvc)
 	authSvc.SetSignInHook(auctionMod.Service)
 	idxCtx, idxCancel := context.WithTimeout(logx.With(ctx, log), 30*time.Second)
 	defer idxCancel()
@@ -220,6 +222,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 				DB: db, LiveKit: lk, Users: userSvc, Notifier: hub, Log: log, MonthlyMinutes: cfg.LiveKitMonthlyMinutes,
 			}), auctionMod.Scoped),
 			player.NewRoutes(playerSvc, auctionMod.Scoped),
+			registration.NewRoutes(client, auctionMod.Service, playerSvc),
 			workspace.NewRoutes(workspace.NewService(workspace.Deps{
 				Auctions: auctionMod.Service, Teams: teamSvc, Members: auctionMod.Members,
 				Activity: activityRepo, Players: playerSvc,

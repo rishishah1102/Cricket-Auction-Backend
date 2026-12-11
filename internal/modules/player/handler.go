@@ -35,18 +35,20 @@ func (s statsBody) stats() Stats {
 }
 
 type createBody struct {
-	Name         string       `json:"name" binding:"required,max=200"`
-	Role         string       `json:"role" binding:"required,max=30"`
-	Country      string       `json:"country" binding:"max=60"`
-	Overseas     bool         `json:"overseas"`
-	BasePrice    *json.Number `json:"basePrice"`
-	Set          string       `json:"set" binding:"max=40"`
-	RealTeam     string       `json:"realTeam" binding:"max=60"`
-	BattingStyle string       `json:"battingStyle" binding:"max=60"`
-	BowlingStyle string       `json:"bowlingStyle" binding:"max=60"`
-	CricbuzzName string       `json:"cricbuzzName" binding:"max=100"`
-	PhotoURL     string       `json:"photoUrl" binding:"max=500"`
-	Stats        statsBody    `json:"stats"`
+	Name         string         `json:"name" binding:"required,max=200"`
+	Role         string         `json:"role" binding:"max=30"`
+	Country      string         `json:"country" binding:"max=60"`
+	Overseas     bool           `json:"overseas"`
+	BasePrice    *json.Number   `json:"basePrice"`
+	Set          string         `json:"set" binding:"max=40"`
+	RealTeam     string         `json:"realTeam" binding:"max=60"`
+	BattingStyle string         `json:"battingStyle" binding:"max=60"`
+	BowlingStyle string         `json:"bowlingStyle" binding:"max=60"`
+	CricbuzzName string         `json:"cricbuzzName" binding:"max=100"`
+	PhotoURL     string         `json:"photoUrl" binding:"max=500"`
+	Stats        statsBody      `json:"stats"`
+	Email        string         `json:"email" binding:"max=254"`
+	Answers      map[string]any `json:"answers" binding:"max=30"`
 }
 
 func (h *handler) create(c *gin.Context) error {
@@ -58,6 +60,7 @@ func (h *handler) create(c *gin.Context) error {
 		Name: b.Name, Role: b.Role, Country: b.Country, Overseas: b.Overseas, Set: b.Set,
 		RealTeam: b.RealTeam, BattingStyle: b.BattingStyle, BowlingStyle: b.BowlingStyle,
 		CricbuzzName: b.CricbuzzName, PhotoURL: b.PhotoURL, Stats: b.Stats.stats(),
+		Email: b.Email, Answers: b.Answers,
 	}
 	if b.BasePrice != nil {
 		fields := map[string]string{}
@@ -71,8 +74,16 @@ func (h *handler) create(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	respond.Created(c, p)
+	respond.Created(c, ForAdmin(p))
 	return nil
+}
+
+// view adds the admin-only fields when the caller is an admin.
+func view(c *gin.Context, p Player) any {
+	if auction.CurrentMember(c).Role == auction.RoleAdmin {
+		return ForAdmin(p)
+	}
+	return p
 }
 
 func playerID(c *gin.Context) (bson.ObjectID, error) {
@@ -92,7 +103,7 @@ func (h *handler) get(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	respond.OK(c, p)
+	respond.OK(c, view(c, p))
 	return nil
 }
 
@@ -129,25 +140,35 @@ func (h *handler) list(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
+	if auction.CurrentMember(c).Role == auction.RoleAdmin {
+		out := make([]AdminView, len(list))
+		for i, p := range list {
+			out[i] = ForAdmin(p)
+		}
+		respond.List(c, out, next)
+		return nil
+	}
 	respond.List(c, list, next)
 	return nil
 }
 
 type patchBody struct {
-	Version      int64        `json:"version" binding:"required,min=1"`
-	Name         *string      `json:"name" binding:"omitempty,max=200"`
-	Role         *string      `json:"role" binding:"omitempty,max=30"`
-	Country      *string      `json:"country" binding:"omitempty,max=60"`
-	Overseas     *bool        `json:"overseas"`
-	BasePrice    *json.Number `json:"basePrice"`
-	Set          *string      `json:"set" binding:"omitempty,max=40"`
-	RealTeam     *string      `json:"realTeam" binding:"omitempty,max=60"`
-	BattingStyle *string      `json:"battingStyle" binding:"omitempty,max=60"`
-	BowlingStyle *string      `json:"bowlingStyle" binding:"omitempty,max=60"`
-	CricbuzzName *string      `json:"cricbuzzName" binding:"omitempty,max=100"`
-	CricbuzzID   *int         `json:"cricbuzzId" binding:"omitempty,min=0,max=1000000000"`
-	PhotoURL     *string      `json:"photoUrl" binding:"omitempty,max=500"`
-	Stats        *statsBody   `json:"stats"`
+	Version      int64          `json:"version" binding:"required,min=1"`
+	Name         *string        `json:"name" binding:"omitempty,max=200"`
+	Role         *string        `json:"role" binding:"omitempty,max=30"`
+	Country      *string        `json:"country" binding:"omitempty,max=60"`
+	Overseas     *bool          `json:"overseas"`
+	BasePrice    *json.Number   `json:"basePrice"`
+	Set          *string        `json:"set" binding:"omitempty,max=40"`
+	RealTeam     *string        `json:"realTeam" binding:"omitempty,max=60"`
+	BattingStyle *string        `json:"battingStyle" binding:"omitempty,max=60"`
+	BowlingStyle *string        `json:"bowlingStyle" binding:"omitempty,max=60"`
+	CricbuzzName *string        `json:"cricbuzzName" binding:"omitempty,max=100"`
+	CricbuzzID   *int           `json:"cricbuzzId" binding:"omitempty,min=0,max=1000000000"`
+	PhotoURL     *string        `json:"photoUrl" binding:"omitempty,max=500"`
+	Stats        *statsBody     `json:"stats"`
+	Email        *string        `json:"email" binding:"omitempty,max=254"`
+	Answers      map[string]any `json:"answers" binding:"omitempty,max=30"`
 }
 
 func (h *handler) update(c *gin.Context) error {
@@ -163,6 +184,7 @@ func (h *handler) update(c *gin.Context) error {
 		Version: b.Version, Name: b.Name, Role: b.Role, Country: b.Country, Overseas: b.Overseas,
 		Set: b.Set, RealTeam: b.RealTeam, BattingStyle: b.BattingStyle, BowlingStyle: b.BowlingStyle,
 		CricbuzzName: b.CricbuzzName, CricbuzzID: b.CricbuzzID, PhotoURL: b.PhotoURL,
+		Email: b.Email, Answers: b.Answers,
 	}
 	if b.BasePrice != nil {
 		fields := map[string]string{}
@@ -180,7 +202,7 @@ func (h *handler) update(c *gin.Context) error {
 	if err != nil {
 		return err
 	}
-	respond.OK(c, p)
+	respond.OK(c, ForAdmin(p))
 	return nil
 }
 

@@ -53,12 +53,18 @@ type Player struct {
 	PhotoURL     string         `bson:"photoUrl" json:"photoUrl"`
 	UserID       *bson.ObjectID `bson:"userId,omitempty" json:"userId"`
 	CricbuzzName string         `bson:"cricbuzzName" json:"cricbuzzName"`
-	CricbuzzID   int            `bson:"cricbuzzId,omitempty" json:"cricbuzzId"`
-	Status       string         `bson:"status" json:"status"`
-	Sale         *Sale          `bson:"sale,omitempty" json:"sale"`
-	Version      int64          `bson:"version" json:"version"`
-	CreatedAt    time.Time      `bson:"createdAt" json:"createdAt"`
-	UpdatedAt    time.Time      `bson:"updatedAt" json:"updatedAt"`
+	// Local auctions: email is the player's identity in the auction; answers
+	// hold the custom registration questions. Both are personal data, served
+	// to admins only (see AdminView), never in the live room or team views.
+	Email      string         `bson:"email,omitempty" json:"-"`
+	Answers    map[string]any `bson:"answers,omitempty" json:"-"`
+	Source     string         `bson:"source,omitempty" json:"source,omitempty"`
+	CricbuzzID int            `bson:"cricbuzzId,omitempty" json:"cricbuzzId"`
+	Status     string         `bson:"status" json:"status"`
+	Sale       *Sale          `bson:"sale,omitempty" json:"sale"`
+	Version    int64          `bson:"version" json:"version"`
+	CreatedAt  time.Time      `bson:"createdAt" json:"createdAt"`
+	UpdatedAt  time.Time      `bson:"updatedAt" json:"updatedAt"`
 }
 
 // Input is the data for a new player. BasePrice nil means the auction default.
@@ -75,6 +81,8 @@ type Input struct {
 	CricbuzzName string
 	PhotoURL     string
 	Stats        Stats
+	Email        string
+	Answers      map[string]any
 }
 
 // Patch is a partial update guarded by Version; nil fields are left alone.
@@ -93,6 +101,8 @@ type Patch struct {
 	CricbuzzID   *int // 0 clears the mapping
 	PhotoURL     *string
 	Stats        *Stats
+	Email        *string
+	Answers      map[string]any // merged per key; a nil value clears that key
 }
 
 // QueueItem is the slice of a player the live queue needs.
@@ -122,3 +132,19 @@ type Candidate struct {
 	Role         cricket.Role  `bson:"role"`
 	CricbuzzID   int           `bson:"cricbuzzId"`
 }
+
+// Sources.
+const (
+	SourceAdmin        = "admin"
+	SourceRegistration = "registration"
+)
+
+// AdminView is a player with the admin-only fields.
+type AdminView struct {
+	Player
+	Email   string         `json:"email,omitempty"`
+	Answers map[string]any `json:"answers,omitempty"`
+}
+
+// ForAdmin wraps p with its email and answers.
+func ForAdmin(p Player) AdminView { return AdminView{Player: p, Email: p.Email, Answers: p.Answers} }
