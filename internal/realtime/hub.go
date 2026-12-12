@@ -343,7 +343,7 @@ func (c *client) readPump(r *room) websocket.StatusCode {
 				c.kick(CloseBadMessage, "bad message", true)
 				continue
 			}
-			c.ackIfOpen(ackFail(env.Ref, apperr.ValidationFailed, "Some fields are invalid. Amounts are in crore with at most 2 decimals.", nil))
+			c.ackIfOpen(ackFail(env.Ref, apperr.ValidationFailed, "Some fields are invalid. Amounts have at most 2 decimals.", nil))
 			continue
 		}
 		if in.T == "" {

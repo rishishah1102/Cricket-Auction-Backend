@@ -120,9 +120,7 @@ func (s *Service) Create(ctx context.Context, userID bson.ObjectID, in CreateInp
 	if in.Rules != nil {
 		rules = *in.Rules
 	}
-	if in.Kind == KindLocal {
-		rules = withoutOverseasCap(rules)
-	}
+	rules = rulesFor(in.Kind, rules)
 	mergeFields(fields, ValidateRules(rules))
 	if len(fields) > 0 {
 		return Auction{}, apperr.Validation(fields)
@@ -205,8 +203,8 @@ func (s *Service) Update(ctx context.Context, actorID, auctionID bson.ObjectID, 
 		}
 		upd := append(bson.D{}, set...)
 		purseChanged := false
-		if in.Rules != nil && cur.Kind == KindLocal {
-			r := withoutOverseasCap(*in.Rules)
+		if in.Rules != nil {
+			r := rulesFor(cur.Kind, *in.Rules)
 			in.Rules = &r
 		}
 		if in.Rules != nil && !rulesEqual(*in.Rules, cur.Rules) {

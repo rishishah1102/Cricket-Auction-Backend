@@ -148,7 +148,7 @@ func (s *Service) Get(ctx context.Context, auctionID bson.ObjectID) (Hub, error)
 	}
 	checks = append(checks,
 		Check{Key: "rules", Label: "Review rules", Done: true,
-			Detail: mode + " · " + strings.Replace(money.Format(r.Purse), ".00 Cr", " Cr", 1) + " purse", Action: "rules"},
+			Detail: mode + " · " + strings.Replace(r.Fmt(r.Purse), ".00 ", " ", 1) + " purse", Action: "rules"},
 		Check{Key: "schedule", Label: "Schedule the auction", Done: a.ScheduledAt != nil,
 			Action: "schedule"})
 	return Hub{Auction: a, Readiness: checks, Teams: tp, Activity: recent}, nil

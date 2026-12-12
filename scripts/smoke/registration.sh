@@ -102,7 +102,7 @@ ANS="{\"answers\":{\"name\":\"Link Player\",\"email\":\"link.$TS@example.com\",\
 pub POST "$TOK2" "$ANS"; expect 201 .data.name "Link Player"
 pub POST "$TOK2" "$ANS"; expect 422 .error.fields.email "This email is already registered for this auction."
 pub POST "$TOK2" "{\"answers\":{\"name\":\"No Role\",\"email\":\"norole.$TS@example.com\",\"$HAND\":\"Right\"}}"; expect 422 .error.fields.role "is required"
-pub POST "$TOK2" "{\"answers\":{\"name\":\"Keeper Kid\",\"email\":\"wk.$TS@example.com\",\"role\":\"Wicket-keeper\",\"$HAND\":\"Right\"}}"; expect 201 .data.name "Keeper Kid"
+pub POST "$TOK2" "{\"answers\":{\"name\":\"Keeper Kid\",\"email\":\"wk.$TS@example.com\",\"role\":\"Wicket-Keeper\",\"$HAND\":\"Right\"}}"; expect 201 .data.name "Keeper Kid"
 pub POST "$TOK2" "{\"answers\":{\"name\":\"X Y\",\"email\":\"xy.$TS@example.com\",\"$HAND\":\"Right\",\"zzz\":\"1\"}}"; expect 422
 req GET "/auctions/$AID/players?q=link%20player" "" "$TA"
 expect 200 '.data[0].source' registration

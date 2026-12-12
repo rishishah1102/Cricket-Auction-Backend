@@ -115,15 +115,15 @@ type RegistrationView struct {
 }
 
 // roleOptions match the player roles; cricket.ParseRole reads each of them
-// (and the older "Keeper").
-var roleOptions = []string{"Wicket-keeper", "Batter", "All-rounder", "Bowler"}
+// (and older spellings such as "Keeper" or "All-rounder").
+var roleOptions = []string{"Batter", "Bowler", "All Rounder", "Wicket-Keeper"}
 
 // DefaultForm is the form a local auction starts with.
 func DefaultForm() Form {
 	return Form{Questions: []Question{
 		{ID: QName, Label: "Full name", Type: QName, Required: true},
 		{ID: QEmail, Label: "Email", Type: QEmail, Required: true},
-		{ID: QRole, Label: "Playing role", Type: QRole, Required: true, Options: roleOptions},
+		{ID: QRole, Label: "Player role", Type: QRole, Required: true, Options: roleOptions},
 		{ID: QPhoto, Label: "Photo", Type: QPhoto},
 	}}
 }
@@ -144,7 +144,7 @@ func (a Auction) RegForm() Form {
 // question: third, required, with the current options.
 func withRole(f Form) Form {
 	qs := make([]Question, 0, len(f.Questions)+1)
-	role := Question{ID: QRole, Label: "Playing role", Type: QRole}
+	role := Question{ID: QRole, Label: "Player role", Type: QRole}
 	for _, q := range f.Questions {
 		if q.Type == QRole {
 			role = q
@@ -153,6 +153,9 @@ func withRole(f Form) Form {
 		qs = append(qs, q)
 	}
 	role.Required, role.Options = true, roleOptions
+	if role.Label == "Playing role" { // the old default label
+		role.Label = "Player role"
+	}
 	at := min(2, len(qs))
 	qs = append(qs[:at], append([]Question{role}, qs[at:]...)...)
 	f.Questions = qs

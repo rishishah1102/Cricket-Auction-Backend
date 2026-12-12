@@ -23,6 +23,7 @@ const (
 	PurseBelowSpent      = "PURSE_BELOW_SPENT"
 	SquadFull            = "SQUAD_FULL"
 	OverseasLimit        = "OVERSEAS_LIMIT"
+	RoleMinimums         = "ROLE_MINIMUMS"
 	BidTooLow            = "BID_TOO_LOW"
 	LotClosed            = "LOT_CLOSED"
 	RulesLocked          = "RULES_LOCKED"

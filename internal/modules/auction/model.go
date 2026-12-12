@@ -59,7 +59,26 @@ type Rules struct {
 	BidMode            string      `bson:"bidMode" json:"bidMode"`
 	Increments         []Increment `bson:"increments" json:"increments"`
 	ReserveForMinSquad bool        `bson:"reserveForMinSquad" json:"reserveForMinSquad"`
+	// Unit is what every amount counts in: "cr" (default), "l" or "k".
+	// Only a local auction may pick lakh or thousand.
+	Unit string `bson:"unit" json:"unit"`
+	// Per-role squad minimums (IPL-style auctions only; 0 means none).
+	MinBat  int `bson:"minBat" json:"minBat"`
+	MinBowl int `bson:"minBowl" json:"minBowl"`
+	MinAR   int `bson:"minAr" json:"minAr"`
+	MinWK   int `bson:"minWk" json:"minWk"`
 }
+
+// MoneyUnit is the rules' unit, crore when unset.
+func (r Rules) MoneyUnit() string {
+	if r.Unit == "" {
+		return money.UnitCrore
+	}
+	return r.Unit
+}
+
+// Fmt renders an amount in the rules' unit.
+func (r Rules) Fmt(c money.Cr) string { return money.FormatIn(c, r.MoneyUnit()) }
 
 // LiveState is the crash-recovery pointer written while an auction runs.
 type LiveState struct {

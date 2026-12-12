@@ -94,12 +94,13 @@ type parsedRow struct {
 	Role  cricket.Role
 }
 
-// parseBasePrice reads "2", "1.5", "₹1.5 Cr" or "1.5cr".
+// parseBasePrice reads "2", "1.5", "₹1.5 Cr", "1.5cr" or "50 L".
 func parseBasePrice(raw string, def money.Cr) (money.Cr, string) {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = strings.TrimPrefix(s, "₹")
 	s = strings.TrimSpace(s)
-	for _, suf := range []string{"crores", "crore", "cr"} {
+	// The amount is read in the auction's unit; a unit word after it is just dropped.
+	for _, suf := range []string{"crores", "crore", "cr", "lakhs", "lakh", "lacs", "lac", "thousands", "thousand", "l", "k"} {
 		if strings.HasSuffix(s, suf) {
 			s = strings.TrimSpace(strings.TrimSuffix(s, suf))
 			break

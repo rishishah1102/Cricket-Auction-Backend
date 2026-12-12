@@ -148,6 +148,24 @@ req PATCH "/auctions/$LID" '{"version":1,"rules":{"purse":150}}' "$TA"
 expect 200 .data.rules.purse 150.00
 expect 200 .data.rules.basePrice 0.20
 
+echo "== money unit and role minimums"
+req POST /auctions '{"name":"Lakh League","kind":"local","rules":{"purse":500,"basePrice":5,"squadMin":11,"squadMax":15,"overseasMax":0,"bidMode":"owners","unit":"l","minBat":4,"increments":[{"upTo":0,"step":1}]}}' "$TA"
+expect 201 .data.rules.unit l
+expect 201 .data.rules.purse 500.00
+expect 201 .data.rules.minBat 0
+LID="$(jq -r .data.id <<<"$LAST_BODY")"; LV="$(jq -r .data.version <<<"$LAST_BODY")"
+req PATCH "/auctions/$LID" "{\"version\":$LV,\"rules\":{\"unit\":\"k\"}}" "$TA"
+expect 200 .data.rules.unit k
+req POST /auctions '{"name":"Bad Unit","kind":"local","rules":{"unit":"m"}}' "$TA"
+expect 422 '.error.fields["rules.unit"]' "must be one of: cr, l, k"
+req POST /auctions '{"name":"Ipl Cr","kind":"fantasy","rules":{"unit":"l","minBat":5,"minBowl":5,"minAr":2,"minWk":1}}' "$TA"
+expect 201 .data.rules.unit cr
+expect 201 '[.data.rules.minBat,.data.rules.minBowl,.data.rules.minAr,.data.rules.minWk] | @csv' '5,5,2,1'
+req POST /auctions '{"name":"Too Many Mins","kind":"fantasy","rules":{"minBat":10,"minBowl":10,"minAr":5,"minWk":2}}' "$TA"
+expect 422 '.error.fields["rules.minBat"] | test("more than squadMax")' true
+req POST /auctions '{"name":"Small Purse","kind":"local","rules":{"purse":0.5,"unit":"k"}}' "$TA"
+expect 422 '.error.fields["rules.purse"] | test(" K")' true
+
 echo "== delete: draft only, members cascade"
 dbtool set auctions "$AID" '{"status":"live"}'
 req DELETE "/auctions/$AID" "" "$TA"

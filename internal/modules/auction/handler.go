@@ -36,6 +36,11 @@ type rulesBody struct {
 	BidMode            *string          `json:"bidMode"`
 	Increments         *[]incrementBody `json:"increments"`
 	ReserveForMinSquad *bool            `json:"reserveForMinSquad"`
+	Unit               *string          `json:"unit"`
+	MinBat             *int             `json:"minBat"`
+	MinBowl            *int             `json:"minBowl"`
+	MinAR              *int             `json:"minAr"`
+	MinWK              *int             `json:"minWk"`
 }
 
 // apply overlays the provided fields on base.
@@ -62,6 +67,17 @@ func (b *rulesBody) apply(base Rules) (Rules, error) {
 	}
 	if b.ReserveForMinSquad != nil {
 		r.ReserveForMinSquad = *b.ReserveForMinSquad
+	}
+	if b.Unit != nil {
+		r.Unit = *b.Unit
+	}
+	for _, m := range []struct {
+		in  *int
+		out *int
+	}{{b.MinBat, &r.MinBat}, {b.MinBowl, &r.MinBowl}, {b.MinAR, &r.MinAR}, {b.MinWK, &r.MinWK}} {
+		if m.in != nil {
+			*m.out = *m.in
+		}
 	}
 	if b.Increments != nil {
 		r.Increments = make([]Increment, 0, len(*b.Increments))

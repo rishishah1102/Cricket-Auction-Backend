@@ -1,5 +1,6 @@
-// Package money holds the auction currency type. All amounts are in crore and
-// stored as an integer count of hundredths of a crore, so no float is ever used.
+// Package money holds the auction currency type. Amounts are stored as an
+// integer count of hundredths of the auction's unit (crore by default; a local
+// auction may count in lakh or thousand), so no float is ever used.
 package money
 
 import (
@@ -16,7 +17,7 @@ import (
 type Cr int64
 
 // ErrFormat is returned for text that is not a non-negative crore amount with at most 2 decimals.
-var ErrFormat = errors.New("must be in crore with at most 2 decimals")
+var ErrFormat = errors.New("must be an amount with at most 2 decimals")
 
 var crPattern = regexp.MustCompile(`^([0-9]{1,12})(?:\.([0-9]{1,2}))?$`)
 
@@ -84,5 +85,32 @@ func ParseField(n json.Number, key string, fields map[string]string) Cr {
 	return v
 }
 
-// Format renders the amount for display, e.g. "₹1.25 Cr".
-func Format(c Cr) string { return "₹" + c.plain() + " Cr" }
+// Units an auction can count money in.
+const (
+	UnitCrore    = "cr"
+	UnitLakh     = "l"
+	UnitThousand = "k"
+)
+
+// ValidUnit reports whether u is a known unit ("" means crore).
+func ValidUnit(u string) bool {
+	return u == "" || u == UnitCrore || u == UnitLakh || u == UnitThousand
+}
+
+// UnitSuffix is the short label shown after an amount: Cr, L or K.
+func UnitSuffix(u string) string {
+	switch u {
+	case UnitLakh:
+		return "L"
+	case UnitThousand:
+		return "K"
+	default:
+		return "Cr"
+	}
+}
+
+// Format renders the amount in crore, e.g. "₹1.25 Cr".
+func Format(c Cr) string { return FormatIn(c, UnitCrore) }
+
+// FormatIn renders the amount in unit u, e.g. "₹1.25 L".
+func FormatIn(c Cr, u string) string { return "₹" + c.plain() + " " + UnitSuffix(u) }

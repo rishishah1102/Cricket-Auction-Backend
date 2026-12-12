@@ -107,7 +107,7 @@ func (e *Engine) bid(ctx context.Context, p realtime.Peer, in *realtime.Inbound)
 		return nil, false, apperr.New(http.StatusConflict, apperr.AlreadyTop, t.Name+" already has the top bid.")
 	}
 	rules := e.auction.Rules
-	if err := CheckBid(rules, *t, e.player.Overseas, in.Amount, MinNext(rules.Increments, e.lot.Top, e.player.BasePrice)); err != nil {
+	if err := CheckBid(rules, *t, e.player.Role, e.player.Overseas, in.Amount, MinNext(rules.Increments, e.lot.Top, e.player.BasePrice)); err != nil {
 		return nil, false, err
 	}
 
