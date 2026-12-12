@@ -2,6 +2,7 @@ package mail
 
 import (
 	"context"
+	"strings"
 
 	"go.uber.org/zap"
 
@@ -15,6 +16,11 @@ type logMailer struct{ l *zap.Logger }
 func NewLog(l *zap.Logger) Mailer { return &logMailer{l: l} }
 
 func (m *logMailer) Send(_ context.Context, msg Message) error {
-	m.l.Info("otp email", logx.Email("to", msg.To), zap.String("text", msg.Text))
+	// Sign-in codes keep the "otp email" message that dev tooling greps for.
+	what := "email"
+	if strings.HasSuffix(msg.Subject, "is your Cric Auction code") {
+		what = "otp email"
+	}
+	m.l.Info(what, logx.Email("to", msg.To), zap.String("subject", msg.Subject), zap.String("text", msg.Text))
 	return nil
 }

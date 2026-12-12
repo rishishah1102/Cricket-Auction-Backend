@@ -68,6 +68,9 @@ type Config struct {
 	Env         string
 	LogLevel    string
 	CORSOrigins []string
+	// AppURL is the web app's address, used for links in emails. APP_URL,
+	// else the first CORS origin.
+	AppURL string
 	// ProxyHops is the number of trusted proxies that append to
 	// X-Forwarded-For in front of the server (0 = use the socket address).
 	ProxyHops int
@@ -221,6 +224,13 @@ func Load(getenv func(string) string) (Config, error) {
 		if o = strings.TrimSpace(o); o != "" {
 			cfg.CORSOrigins = append(cfg.CORSOrigins, o)
 		}
+	}
+	cfg.AppURL = strings.TrimRight(get("APP_URL", ""), "/")
+	if cfg.AppURL == "" && len(cfg.CORSOrigins) > 0 {
+		cfg.AppURL = strings.TrimRight(cfg.CORSOrigins[0], "/")
+	}
+	if cfg.AppURL != "" && !strings.HasPrefix(cfg.AppURL, "https://") && !strings.HasPrefix(cfg.AppURL, "http://") {
+		bad("APP_URL must start with http:// or https://")
 	}
 
 	if _, err := strconv.Atoi(cfg.Port); err != nil {

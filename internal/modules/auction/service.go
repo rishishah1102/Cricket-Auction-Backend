@@ -15,6 +15,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
@@ -62,6 +63,10 @@ type Deps struct {
 	Teams       TeamChecker
 	TeamNames   TeamNames
 	Media       *media.Validator
+
+	// Mailer and AppURL send invite emails; with either unset no email is sent.
+	Mailer mail.Mailer
+	AppURL string
 }
 
 func isDup(err error) bool { return mongox.IsDuplicateKey(err) }

@@ -119,8 +119,14 @@ echo "== invite pending email, bind on sign-in"
 NEW="new.$TS@x.test"
 req POST "/auctions/$AID/members" "{\"email\":\"$NEW\",\"role\":\"viewer\"}" "$TA"
 expect 201 .data.userId null
+for _ in $(seq 1 50); do grep -q "next=%2Fa%2F$AID" "$SERVER_LOG" && break; sleep 0.1; done
+INV="$(grep "next=%2Fa%2F$AID" "$SERVER_LOG" | tail -1)"
+grep -q "You're invited to" <<<"$INV"; check "invite email sent with the invite subject" $?
+grep -q "as a viewer" <<<"$INV"; check "invite email names the role" $?
+grep -q "signin?email=" <<<"$INV"; check "invite email links to sign-in with the address filled in" $?
 req POST "/auctions/$AID/members" "{\"email\":\"$NEW\",\"role\":\"viewer\"}" "$TA"
 expect 409 .error.code ALREADY_EXISTS
+[[ "$(grep -c "next=%2Fa%2F$AID" "$SERVER_LOG")" == 1 ]]; check "a rejected duplicate invite sends no email" $?
 login "$NEW"; TNEW="$TOKEN"
 req GET /me/auctions "" "$TNEW"
 expect 200 "[.data[] | select(.id==\"$AID\")] | length" 1

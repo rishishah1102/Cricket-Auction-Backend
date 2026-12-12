@@ -131,6 +131,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 		Client: client, DB: db, Users: userSvc, Activity: activityRepo,
 		PurseSyncer: teamSvc, Teams: teamSvc, TeamNames: teamSvc,
 		Ensurer: players, Cascader: cascaders{players, teamSvc, season.NewCascade(db)}, Media: images,
+		Mailer: mailer, AppURL: cfg.AppURL,
 	}, requireAuth)
 	teamSvc.Bind(auctionMod.Service, auctionMod.Members)
 	playerSvc := player.NewService(player.Deps{

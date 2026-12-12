@@ -3,13 +3,17 @@ package auction
 import (
 	"context"
 	"net/http"
+	"net/url"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.uber.org/zap"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/user"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/logx"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mail"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 )
 
@@ -26,6 +30,8 @@ type MembersService struct {
 	teamNames TeamNames
 	ensurer   MemberPlayerEnsurer
 	notifier  MemberNotifier
+	mailer    mail.Mailer
+	appURL    string
 }
 
 // MemberNotifier is told when a member's role or team changed or they were
@@ -48,7 +54,7 @@ func newMembersService(d Deps, a *repo, m *membersRepo) *MembersService {
 		panic("auction: Deps is missing a required dependency")
 	}
 	return &MembersService{client: d.Client, auctions: a, members: m, users: d.Users, act: d.Activity,
-		teams: d.Teams, teamNames: d.TeamNames, ensurer: d.Ensurer}
+		teams: d.Teams, teamNames: d.TeamNames, ensurer: d.Ensurer, mailer: d.Mailer, appURL: d.AppURL}
 }
 
 // GetMember returns the caller's membership (404 "Auction not found." when absent).
@@ -176,6 +182,7 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 	if err != nil {
 		return Member{}, err
 	}
+	var auctionName string
 	m := Member{
 		ID: bson.NewObjectID(), AuctionID: auctionID, Email: email, Role: in.Role,
 		JoinedAt: mongox.Now(), InvitedBy: actorID,
@@ -194,6 +201,7 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 		if err != nil {
 			return err
 		}
+		auctionName = a.Name
 		if in.Role == RoleOwner {
 			id, err := s.checkTeam(ctx, auctionID, rawTeam)
 			if err != nil {
@@ -216,7 +224,38 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 		return Member{}, wrapInternal(err)
 	}
 	s.act.RecordAs(ctx, s.users, auctionID, actorID, activity.TypeMemberInvited, bson.M{"email": email, "role": string(in.Role)})
+	s.sendInvite(ctx, actorID, auctionName, m)
 	return m, nil
+}
+
+// sendInvite emails the invitee in the background. The invite already
+// stands, so a mail failure is only logged.
+func (s *MembersService) sendInvite(ctx context.Context, actorID bson.ObjectID, auctionName string, m Member) {
+	if s.mailer == nil || s.appURL == "" {
+		return
+	}
+	inv := mail.Invite{Auction: auctionName, Role: string(m.Role)}
+	if u, err := s.users.Get(ctx, actorID); err == nil {
+		inv.Inviter = u.Name
+	}
+	if m.TeamID != nil {
+		if names, err := s.teamNames.Names(ctx, m.AuctionID, []bson.ObjectID{*m.TeamID}); err == nil {
+			inv.Team = names[*m.TeamID]
+		}
+	}
+	q := url.Values{"email": {m.Email}, "next": {"/a/" + m.AuctionID.Hex()}}
+	inv.Link = s.appURL + "/signin?" + q.Encode()
+	msg := mail.InviteMessage(m.Email, inv)
+	l := logx.From(ctx)
+	go func() {
+		mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mail.SendTimeout)
+		defer cancel()
+		if err := s.mailer.Send(mctx, msg); err != nil {
+			l.Warn("invite email failed", logx.Email("to", m.Email), zap.Error(err))
+			return
+		}
+		l.Info("invite email sent", logx.Email("to", m.Email))
+	}()
 }
 
 // Update changes a member's role and/or team.
