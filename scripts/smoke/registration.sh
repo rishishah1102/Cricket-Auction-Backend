@@ -27,7 +27,8 @@ FID="$(jq -r .data.id <<<"$LAST_BODY")"
 echo "== T1: form"
 req GET "/auctions/$AID/registration" "" "$TA"
 expect 200 '.data.form.questions | length' 4
-expect 200 '.data.form.questions[0].id + "," + .data.form.questions[1].id' "name,email"
+expect 200 '.data.form.questions[0].id + "," + .data.form.questions[1].id + "," + .data.form.questions[2].id' "name,email,role"
+expect 200 '.data.form.questions[2].required' true
 expect 200 '.data.link' null
 Q="$(jq -c '.data.form.questions' <<<"$LAST_BODY")"
 NEWQ="$(jq -c '. + [{"label":"Batting hand","type":"choice","options":["Left","Right"],"required":true},{"label":"Age","type":"number"}]' <<<"$Q")"
@@ -100,13 +101,15 @@ echo "== T3: public POST"
 ANS="{\"answers\":{\"name\":\"Link Player\",\"email\":\"link.$TS@example.com\",\"role\":\"Bowler\",\"$HAND\":\"Right\"}}"
 pub POST "$TOK2" "$ANS"; expect 201 .data.name "Link Player"
 pub POST "$TOK2" "$ANS"; expect 422 .error.fields.email "This email is already registered for this auction."
+pub POST "$TOK2" "{\"answers\":{\"name\":\"No Role\",\"email\":\"norole.$TS@example.com\",\"$HAND\":\"Right\"}}"; expect 422 .error.fields.role "is required"
+pub POST "$TOK2" "{\"answers\":{\"name\":\"Keeper Kid\",\"email\":\"wk.$TS@example.com\",\"role\":\"Wicket-keeper\",\"$HAND\":\"Right\"}}"; expect 201 .data.name "Keeper Kid"
 pub POST "$TOK2" "{\"answers\":{\"name\":\"X Y\",\"email\":\"xy.$TS@example.com\",\"$HAND\":\"Right\",\"zzz\":\"1\"}}"; expect 422
 req GET "/auctions/$AID/players?q=link%20player" "" "$TA"
 expect 200 '.data[0].source' registration
 expect 200 '.data[0].role' bowler
 
 echo "== T3: parallel same email -> one player"
-P="{\"answers\":{\"name\":\"Twin Tap\",\"email\":\"twin.$TS@example.com\",\"$HAND\":\"Left\"}}"
+P="{\"answers\":{\"name\":\"Twin Tap\",\"email\":\"twin.$TS@example.com\",\"role\":\"Batter\",\"$HAND\":\"Left\"}}"
 for i in 1 2 3; do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' --data "$P" "$API/register/$TOK2" & done > /tmp/reg-par-$$ ; wait
 check "exactly one 201 for same email" "$([[ $(grep -c 201 /tmp/reg-par-$$) == 1 ]]; echo $?)"
 
@@ -114,7 +117,7 @@ echo "== T3: cap boundary"
 req GET "/auctions/$AID/registration" "" "$TA"; CNT="$(jq -r .data.link.count <<<"$LAST_BODY")"
 req PUT "/auctions/$AID/registration/link" "{\"enabled\":true,\"expiresAt\":\"$(future '1 hour')\",\"cap\":$((CNT+1))}" "$TA"; expect 200
 for i in 1 2; do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' \
-  --data "{\"answers\":{\"name\":\"Cap $i\",\"email\":\"cap$i.$TS@example.com\",\"$HAND\":\"Left\"}}" "$API/register/$TOK2" & done > /tmp/reg-cap-$$ ; wait
+  --data "{\"answers\":{\"name\":\"Cap $i\",\"email\":\"cap$i.$TS@example.com\",\"role\":\"Batter\",\"$HAND\":\"Left\"}}" "$API/register/$TOK2" & done > /tmp/reg-cap-$$ ; wait
 check "cap: one 201 and one 410" "$([[ $(grep -c 201 /tmp/reg-cap-$$) == 1 && $(grep -c 410 /tmp/reg-cap-$$) == 1 ]]; echo $?)"
 pub GET "$TOK2"; expect 200 .data.status full
 rm -f /tmp/reg-par-$$ /tmp/reg-cap-$$
@@ -135,7 +138,11 @@ dbtool set auctions "$AID" '{"status":"draft"}'
 
 echo "== review: built-in ids are reserved for built-in questions"
 req GET "/auctions/$AID/registration" "" "$TA"; FV="$(jq -r .data.form.version <<<"$LAST_BODY")"
-CRAFT="$(jq -c '[.data.form.questions[] | select(.type != "role")] + [{"id":"role","label":"Fake","type":"text","required":true}]' <<<"$LAST_BODY")"
+REG="$LAST_BODY"
+NOROLE="$(jq -c '[.data.form.questions[] | select(.type != "role")]' <<<"$REG")"
+req PUT "/auctions/$AID/registration/form" "{\"questions\":$NOROLE,\"version\":$FV}" "$TA"
+expect 422 .error.fields.questions "the playing role question must be third"
+CRAFT="$(jq -c '.data.form.questions + [{"id":"role","label":"Fake","type":"text","required":true}]' <<<"$REG")"
 req PUT "/auctions/$AID/registration/form" "{\"questions\":$CRAFT,\"version\":$FV}" "$TA"
 expect 200 '[.data.questions[] | select(.label == "Fake") | .id == "role"] | any' false
 

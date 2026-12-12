@@ -33,7 +33,7 @@ expect 201 .data.shortCode TX
 expect 201 .data.purse.total 120.00
 expect 201 .data.purse.left 120.00
 expect 201 .data.purse.spent 0.00
-expect 201 .data.color '#F5B700'
+expect 201 .data.color '#f5f7fa'
 expect 201 .data.version 1
 TID="$(jq -r .data.id <<<"$LAST_BODY")"
 

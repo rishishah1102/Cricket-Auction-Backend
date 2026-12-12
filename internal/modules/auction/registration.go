@@ -114,14 +114,16 @@ type RegistrationView struct {
 	Link *LinkView `json:"link,omitempty"`
 }
 
-var roleOptions = []string{"Batter", "Bowler", "All-rounder", "Keeper"}
+// roleOptions match the player roles; cricket.ParseRole reads each of them
+// (and the older "Keeper").
+var roleOptions = []string{"Wicket-keeper", "Batter", "All-rounder", "Bowler"}
 
 // DefaultForm is the form a local auction starts with.
 func DefaultForm() Form {
 	return Form{Questions: []Question{
 		{ID: QName, Label: "Full name", Type: QName, Required: true},
 		{ID: QEmail, Label: "Email", Type: QEmail, Required: true},
-		{ID: QRole, Label: "Playing role", Type: QRole, Options: roleOptions},
+		{ID: QRole, Label: "Playing role", Type: QRole, Required: true, Options: roleOptions},
 		{ID: QPhoto, Label: "Photo", Type: QPhoto},
 	}}
 }
@@ -135,7 +137,26 @@ func (a Auction) RegForm() Form {
 		}
 		return f
 	}
-	return a.Registration.Form
+	return withRole(a.Registration.Form)
+}
+
+// withRole gives a form saved before the role became mandatory its role
+// question: third, required, with the current options.
+func withRole(f Form) Form {
+	qs := make([]Question, 0, len(f.Questions)+1)
+	role := Question{ID: QRole, Label: "Playing role", Type: QRole}
+	for _, q := range f.Questions {
+		if q.Type == QRole {
+			role = q
+			continue
+		}
+		qs = append(qs, q)
+	}
+	role.Required, role.Options = true, roleOptions
+	at := min(2, len(qs))
+	qs = append(qs[:at], append([]Question{role}, qs[at:]...)...)
+	f.Questions = qs
+	return f
 }
 
 // LinkStatus says whether the auction's link accepts registrations now.
@@ -186,7 +207,7 @@ func newQuestionID() string {
 
 // ValidateForm checks next against the rules and the current form: ids of
 // known questions are kept, new ones get fresh ids, name stays first and
-// email second, both required. Field errors are keyed questions.<i>.<field>.
+// email second and playing role third, all required. Field errors are keyed questions.<i>.<field>.
 func ValidateForm(next, cur Form) (Form, error) {
 	fields := map[string]string{}
 	if len(next.Questions) > MaxQuestions {
@@ -228,6 +249,7 @@ func ValidateForm(next, cur Form) (Form, error) {
 			q.Required = true
 			q.Options = nil
 		case QRole:
+			q.Required = true
 			q.Options = roleOptions
 		case QChoice, QMulti:
 			opts := make([]string, 0, len(q.Options))
@@ -257,8 +279,11 @@ func ValidateForm(next, cur Form) (Form, error) {
 	if count[QEmail] != 1 || len(out) < 2 || out[1].Type != QEmail {
 		fields["questions"] = "the email question must be second"
 	}
-	if count[QRole] > 1 || count[QPhoto] > 1 {
-		fields["questions"] = "role and photo can each appear once"
+	if count[QRole] != 1 || len(out) < 3 || out[2].Type != QRole {
+		fields["questions"] = "the playing role question must be third"
+	}
+	if count[QPhoto] > 1 {
+		fields["questions"] = "photo can appear once"
 	}
 	if len(fields) > 0 {
 		return Form{}, apperr.Validation(fields)

@@ -85,8 +85,9 @@ func NewService(d Deps) *Service {
 		squads: d.Squads, media: d.Media}
 }
 
-// palette is the fixed Floodlights team palette.
-var palette = []string{"#F5B700", "#2BB673", "#3FA7FF", "#FF6B4A", "#B07CFF", "#FF5DA2", "#19C3C3", "#C9D64A"}
+// palette is the team colour list, in the order the frontend picker shows it:
+// white, yellow, green, orange, red, violet, black, blue.
+var palette = []string{"#f5f7fa", "#f4e76a", "#3ddc97", "#ff9f3d", "#ff4b3e", "#9b5cff", "#16181d", "#3d8bff"}
 
 var (
 	colorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
