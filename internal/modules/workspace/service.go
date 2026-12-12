@@ -130,7 +130,7 @@ func (s *Service) Get(ctx context.Context, auctionID bson.ObjectID) (Hub, error)
 	checks := []Check{
 		{Key: "players", Label: "Add players",
 			Done:   a.Counts.Players > 0 && a.Counts.Players >= len(teams)*r.SquadMin,
-			Detail: fmt.Sprintf("%d players · %d overseas", a.Counts.Players, overseas),
+			Detail: playersDetail(a, overseas),
 			Action: "players"},
 		{Key: "teams", Label: "Create at least 2 teams", Done: len(teams) >= 2,
 			Detail: fmt.Sprintf("%d teams", len(teams)), Action: "teams"},
@@ -152,4 +152,13 @@ func (s *Service) Get(ctx context.Context, auctionID bson.ObjectID) (Hub, error)
 		Check{Key: "schedule", Label: "Schedule the auction", Done: a.ScheduledAt != nil,
 			Action: "schedule"})
 	return Hub{Auction: a, Readiness: checks, Teams: tp, Activity: recent}, nil
+}
+
+// playersDetail is the readiness line for players. Only IPL auctions have
+// overseas players, so local auctions show the count alone.
+func playersDetail(a auction.Auction, overseas int) string {
+	if a.Kind == auction.KindLocal {
+		return fmt.Sprintf("%d players", a.Counts.Players)
+	}
+	return fmt.Sprintf("%d players · %d overseas", a.Counts.Players, overseas)
 }

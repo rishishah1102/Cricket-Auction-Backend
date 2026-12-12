@@ -18,6 +18,7 @@ import (
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/media"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
@@ -198,11 +199,20 @@ var textLimits = func() map[string]int {
 	return out
 }()
 
-// templateBytes is the static template, built once.
-var templateBytes = sync.OnceValues(buildTemplate)
+// templateBytes and localTemplateBytes are the static templates, built once.
+var (
+	templateBytes      = sync.OnceValues(func() ([]byte, error) { return buildTemplate(false) })
+	localTemplateBytes = sync.OnceValues(func() ([]byte, error) { return buildTemplate(true) })
+)
+
+// iplOnlyColumns are template columns that only IPL auctions use.
+var iplOnlyColumns = map[string]bool{"Country": true, "Overseas": true, "Real team": true, "Cricbuzz name": true}
 
 // Template returns the downloadable sheet. The result is shared; do not modify it.
 func Template() ([]byte, error) { return templateBytes() }
+
+// LocalTemplate is the template for local auctions, without the IPL-only columns.
+func LocalTemplate() ([]byte, error) { return localTemplateBytes() }
 
 // parseSheet returns every non-blank data row (valid or not) plus the errors.
 func parseSheet(r io.Reader, defaultBase money.Cr, mv *media.Validator) ([]parsedRow, []RowError, error) {
@@ -367,6 +377,13 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 	if err != nil {
 		return ImportResult{}, err
 	}
+	if a.Kind == auction.KindLocal {
+		// Local auctions have no overseas players or IPL fields; ignore those columns.
+		for i := range rows {
+			rows[i].Input.Overseas = false
+			rows[i].Input.Country, rows[i].Input.RealTeam, rows[i].Input.CricbuzzName = "", "", ""
+		}
+	}
 	if len(rows) == 0 {
 		return ImportResult{}, importInvalid("The file has no player rows.")
 	}
@@ -449,7 +466,7 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 }
 
 // buildTemplate builds the downloadable sheet: bold header, two example rows.
-func buildTemplate() ([]byte, error) {
+func buildTemplate(local bool) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
 	const sheet = "Players"
@@ -461,6 +478,22 @@ func buildTemplate() ([]byte, error) {
 	examples := [][]any{
 		{"Virat Kohli", "batter", "India", "No", 2, "Marquee", "RCB", "Right-hand bat", "Right-arm medium", 252, 8004, 131.97, 4, "Virat Kohli", ""},
 		{"Jasprit Bumrah", "bowler", "India", "No", 1.5, "Set 1", "MI", "Right-hand bat", "Right-arm fast", 133, 56, 90.32, 165, "Jasprit Bumrah", ""},
+	}
+	widths := []float64{22, 12, 14, 10, 16, 12, 12, 18, 18, 10, 10, 12, 10, 20, 30}
+	if local {
+		var h2 []string
+		var w2 []float64
+		ex2 := make([][]any, len(examples))
+		for i, h := range headers {
+			if iplOnlyColumns[h] {
+				continue
+			}
+			h2, w2 = append(h2, h), append(w2, widths[i])
+			for r := range examples {
+				ex2[r] = append(ex2[r], examples[r][i])
+			}
+		}
+		headers, widths, examples = h2, w2, ex2
 	}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
@@ -484,7 +517,6 @@ func buildTemplate() ([]byte, error) {
 	if err := f.SetCellStyle(sheet, "A1", last, bold); err != nil {
 		return nil, err
 	}
-	widths := []float64{22, 12, 14, 10, 16, 12, 12, 18, 18, 10, 10, 12, 10, 20, 30}
 	for i, w := range widths {
 		name, _ := excelize.ColumnNumberToName(i + 1)
 		if err := f.SetColWidth(sheet, name, name, w); err != nil {

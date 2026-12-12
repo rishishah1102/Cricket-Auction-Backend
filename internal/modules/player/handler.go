@@ -286,12 +286,20 @@ func (h *handler) importPlayers(c *gin.Context) error {
 }
 
 func (h *handler) template(c *gin.Context) error {
-	b, err := Template()
+	a, err := h.svc.auctions.Get(c.Request.Context(), auction.AuctionID(c))
+	if err != nil {
+		return err
+	}
+	get, name := Template, "cric-auction-players.xlsx"
+	if a.Kind == auction.KindLocal {
+		get, name = LocalTemplate, "cric-auction-players-local.xlsx"
+	}
+	b, err := get()
 	if err != nil {
 		return apperr.Internal(err)
 	}
 	c.Header("Cache-Control", "private, max-age=86400")
-	c.Header("Content-Disposition", `attachment; filename="cric-auction-players.xlsx"`)
+	c.Header("Content-Disposition", `attachment; filename="`+name+`"`)
 	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b)
 	return nil
 }

@@ -129,4 +129,23 @@ expect 200 .data.counts.players 6
 req POST "$P" '{"name":"Still Works","role":"batter"}' "$TA"
 expect 201 .data.number 7
 
+echo "== local auctions: no overseas or IPL-only columns"
+req POST /auctions '{"name":"Import Local Cup","kind":"local"}' "$TA"
+expect 201 .data.kind local
+LID=$(jq -r .data.id <<<"$LAST_BODY")
+LP="/auctions/$LID/players"
+curl -sS -D "$TMP/lh" -o "$TMP/local.xlsx" -H "Authorization: Bearer $TA" "$API$LP/import/template"
+grep -qi 'cric-auction-players-local.xlsx' "$TMP/lh"; check "local template has its own file name" $?
+unzip -p "$TMP/local.xlsx" xl/sharedStrings.xml | grep -q 'Base price'; check "local template keeps the shared columns" $?
+! unzip -p "$TMP/local.xlsx" xl/sharedStrings.xml | grep -qE 'Overseas|Real team|Cricbuzz name|Country'; check "local template drops Overseas, Country, Real team, Cricbuzz name" $?
+unzip -p "$TMP/template.xlsx" xl/sharedStrings.xml | grep -q 'Overseas'; check "IPL template still has Overseas" $?
+upload "$LP/import?dryRun=false" "$FX/messy.xlsx"
+expect 200 .data.inserted 4
+req GET "$LP?limit=50" "" "$TA"
+expect 200 '[.data[] | select(.overseas == true)] | length' 0
+req GET "/auctions/$LID/hub" "" "$TA"
+expect 200 '.data.readiness[] | select(.key == "players") | .detail' "4 players"
+req GET "/auctions/$AID/hub" "" "$TA"
+jq -e '.data.readiness[] | select(.key == "players") | .detail | test("overseas")' <<<"$LAST_BODY" >/dev/null; check "IPL hub still shows overseas count" $?
+
 summary
