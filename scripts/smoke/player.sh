@@ -199,42 +199,21 @@ expect 204
 [[ "$(dbtool count players "{\"auctionId\":{\"\$oid\":\"$CID\"}}")" == 0 ]]; check "players removed with auction" $?
 [[ "$(dbtool count teams "{\"auctionId\":{\"\$oid\":\"$CID\"}}")" == 0 ]]; check "teams removed with auction" $?
 
-echo "== local auction: join links exactly one player"
+echo "== local auction: joining or being invited adds no players"
 req POST /auctions '{"name":"Friends Cup","kind":"local","rules":{"basePrice":0.5}}' "$TA"
 LID="$(jq -r .data.id <<<"$LAST_BODY")"
 LCODE="$(jq -r .data.code <<<"$LAST_BODY")"
 req POST /auctions/join "{\"code\":\"$LCODE\"}" "$TC"
 expect 200 .data.role viewer
-req POST /auctions/join "{\"code\":\"$LCODE\"}" "$TC"
-expect 200 .data.role viewer
-req GET "/auctions/$LID/players" "" "$TA"
-expect 200 '.data | length' 1
-expect 200 '.data[0].userId' "$UC"
-expect 200 '.data[0].number' 1
-expect 200 '.data[0].basePrice' 0.50
-expect 200 '.data[0].role' batter
-[[ "$(dbtool count players "{\"auctionId\":{\"\$oid\":\"$LID\"},\"userId\":{\"\$oid\":\"$UC\"}}")" == 1 ]]; check "exactly one player for C in Mongo" $?
-req GET "/auctions/$LID" "" "$TA"
-expect 200 .data.counts.players 1
-echo "   parallel joins by two new users"
-login "smoke.pe.$TS@example.com"; TE="$TOKEN"
-login "smoke.pf.$TS@example.com"; TF="$TOKEN"
-for t in "$TE" "$TF" "$TE"; do
-  curl -sS -X POST "$API/auctions/join" -H 'Content-Type: application/json' -H "Authorization: Bearer $t" \
-    --data "{\"code\":\"$LCODE\"}" -o /dev/null -w '%{http_code}\n' >>"$TMP/pj.status" &
-done
-wait
-echo "   statuses: $(tr '\n' ' ' <"$TMP/pj.status")"
-req GET "/auctions/$LID/players" "" "$TA"
-expect 200 '.data | length' 3
-expect 200 '[.data[].number] | sort | @csv' '1,2,3'
-req GET "/auctions/$LID" "" "$TA"
-expect 200 .data.counts.players 3
-echo "   admin invites known user D"
 req POST "/auctions/$LID/members" "{\"email\":\"smoke.pd.$TS@example.com\",\"role\":\"viewer\"}" "$TA"
 expect 201 .data.role viewer
 req GET "/auctions/$LID/players" "" "$TA"
-expect 200 '[.data[].userId] | map(select(. == "'"$UD"'")) | length' 1
+expect 200 '.data | length' 0
+[[ "$(dbtool count players "{\"auctionId\":{\"\$oid\":\"$LID\"}}")" == 0 ]]; check "no players in Mongo" $?
+req GET "/auctions/$LID" "" "$TA"
+expect 200 .data.counts.players 0
+req POST "/auctions/$LID/players" '{"name":"Cascade Local","role":"batter","email":"cascade.local@example.com"}' "$TA"
+expect 201
 echo "   delete local auction cascades players"
 req DELETE "/auctions/$LID" "" "$TA"
 expect 204

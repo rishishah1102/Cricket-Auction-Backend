@@ -28,9 +28,10 @@ type TeamPurseSyncer interface {
 	SyncPurse(ctx context.Context, auctionID bson.ObjectID, purse money.Cr) error
 }
 
-// MemberPlayerEnsurer idempotently creates the player linked to a member of a local auction.
+// MemberPlayerEnsurer keeps players linked to an account in step with it.
+// Joining an auction never creates a player; players come from admins,
+// imports and the registration link.
 type MemberPlayerEnsurer interface {
-	EnsureForMember(ctx context.Context, auctionID bson.ObjectID, u user.User) error
 	// BackfillEmail gives the user's member-players that lack an email this one.
 	BackfillEmail(ctx context.Context, userID bson.ObjectID, email string) error
 }
@@ -300,9 +301,6 @@ func (s *Service) Join(ctx context.Context, userID bson.ObjectID, code string) (
 				return err
 			}
 		}
-		if a.Kind == KindLocal {
-			return s.ensurer.EnsureForMember(ctx, a.ID, u)
-		}
 		return nil
 	})
 	if isDup(err) {
@@ -353,30 +351,11 @@ func (s *Service) ListMine(ctx context.Context, userID bson.ObjectID) ([]MyAucti
 
 // OnSignIn binds pending email invites to the user (auth.SignInHook).
 func (s *Service) OnSignIn(ctx context.Context, userID bson.ObjectID, email string) error {
-	bound, err := s.members.bindAllInvites(ctx, userID, strings.ToLower(email))
-	if err != nil {
+	if _, err := s.members.bindAllInvites(ctx, userID, strings.ToLower(email)); err != nil {
 		return err
 	}
 	if err := s.ensurer.BackfillEmail(ctx, userID, email); err != nil {
 		logx.From(ctx).Warn("player email backfill failed", zap.Error(err))
-	}
-	if len(bound) == 0 {
-		return nil
-	}
-	u, err := s.users.Get(ctx, userID)
-	if err != nil {
-		return err
-	}
-	auctions, err := s.repo.listCards(ctx, bound)
-	if err != nil {
-		return err
-	}
-	for id, a := range auctions {
-		if a.Kind == KindLocal {
-			if err := s.ensurer.EnsureForMember(ctx, id, u); err != nil {
-				logx.From(ctx).Error("ensure player for invited member failed", zap.Error(err))
-			}
-		}
 	}
 	return nil
 }

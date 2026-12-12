@@ -146,19 +146,12 @@ CRAFT="$(jq -c '.data.form.questions + [{"id":"role","label":"Fake","type":"text
 req PUT "/auctions/$AID/registration/form" "{\"questions\":$CRAFT,\"version\":$FV}" "$TA"
 expect 200 '[.data.questions[] | select(.label == "Fake") | .id == "role"] | any' false
 
-echo "== review: joining member gets email; backfilled on sign-in; taken email does not block join"
+echo "== joining never adds a player"
+req GET "/auctions/$AID/players" "" "$TA"; BEFORE="$(jq '.data | length' <<<"$LAST_BODY")"
 login "smoke.rj.$TS@example.com"; TJ="$TOKEN"
-req POST /auctions/join "{\"code\":\"$ACODE\"}" "$TJ"; expect 200
-req GET "/auctions/$AID/players?q=smoke.rj" "" "$TA"
-JP="$(jq -r '.data[0].id' <<<"$LAST_BODY")"
-expect 200 '.data[0].email' "smoke.rj.$TS@example.com"
-dbtool set players "$JP" '{"email":""}'
-login "smoke.rj.$TS@example.com"
-req GET "/auctions/$AID/players/$JP" "" "$TA"; expect 200 .data.email "smoke.rj.$TS@example.com"
-JV="$(jq -r .data.version <<<"$LAST_BODY")"
-req PATCH "/auctions/$AID/players/$JP" "{\"version\":$JV,\"email\":\"smoke.rk.$TS@example.com\"}" "$TA"; expect 200
-login "smoke.rk.$TS@example.com"; TK="$TOKEN"
-req POST /auctions/join "{\"code\":\"$ACODE\"}" "$TK"; expect 200
+req POST /auctions/join "{\"code\":\"$ACODE\"}" "$TJ"; expect 200 .data.role viewer
+req GET "/auctions/$AID/players" "" "$TA"; expect 200 '.data | length' "$BEFORE"
+req GET "/auctions/$AID/players?q=smoke.rj" "" "$TA"; expect 200 '.data | length' 0
 
 echo
 echo "passed $PASSED  failed $FAILED"

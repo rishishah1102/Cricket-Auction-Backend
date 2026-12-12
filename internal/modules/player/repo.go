@@ -278,15 +278,6 @@ func (r *repo) deleteByAuction(ctx context.Context, auctionID bson.ObjectID) err
 	return err
 }
 
-func (r *repo) existsForUser(ctx context.Context, auctionID, userID bson.ObjectID) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, opTimeout)
-	defer cancel()
-	n, err := r.c.CountDocuments(ctx,
-		bson.D{{Key: "auctionId", Value: auctionID}, {Key: "userId", Value: userID}},
-		options.Count().SetLimit(1))
-	return n > 0, err
-}
-
 func (r *repo) insertMany(ctx context.Context, ps []Player) error {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()

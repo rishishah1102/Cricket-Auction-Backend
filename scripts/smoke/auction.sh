@@ -77,13 +77,14 @@ req GET "/auctions/$AID/members" "" "$TA"
 expect 200 '.data | length' 3
 expect 200 "[.data[] | select(.email==\"smoke.e.$TS@example.com\")] | length" 1
 
-echo "== local auction: C joins (player link deferred to Task 10)"
+echo "== local auction: C joins as a viewer only"
 req POST /auctions '{"name":"Friends Cup","kind":"local"}' "$TA"
 expect 201 .data.kind local
 LID="$(jq -r .data.id <<<"$LAST_BODY")"; LCODE="$(jq -r .data.code <<<"$LAST_BODY")"
 req POST /auctions/join "{\"code\":\"$LCODE\"}" "$TC"
 expect 200 .data.role viewer
-echo "   DEFERRED: GET /auctions/$LID/players showing exactly one player linked to C (needs Task 10)"
+req GET "/auctions/$LID/players" "" "$TA"
+expect 200 '.data | length' 0
 
 echo "== access control"
 req GET "/auctions/$AID" "" "$TD"

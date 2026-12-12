@@ -35,10 +35,6 @@ import (
 // the player service as its Ensurer/Cascader, the player service needs auction.
 type latePlayers struct{ svc *player.Service }
 
-func (l *latePlayers) EnsureForMember(ctx context.Context, auctionID bson.ObjectID, u user.User) error {
-	return l.svc.EnsureForMember(ctx, auctionID, u)
-}
-
 func (l *latePlayers) BackfillEmail(ctx context.Context, userID bson.ObjectID, email string) error {
 	return l.svc.BackfillEmail(ctx, userID, email)
 }

@@ -209,13 +209,7 @@ func (s *MembersService) Invite(ctx context.Context, actorID, auctionID bson.Obj
 			}
 			m.TeamID = &id
 		}
-		if err := s.members.insert(ctx, m); err != nil {
-			return err
-		}
-		if found && a.Kind == KindLocal {
-			return s.ensurer.EnsureForMember(ctx, auctionID, existing)
-		}
-		return nil
+		return s.members.insert(ctx, m)
 	})
 	if isDup(err) {
 		return Member{}, apperr.New(http.StatusConflict, apperr.AlreadyExists, "That person is already in this auction.")
