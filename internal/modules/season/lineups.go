@@ -535,8 +535,14 @@ func lockedErr(rd Round) error {
 			rd.LocksAt.UTC().Format(time.RFC3339), rd.Number+1))
 }
 
+func notOpenErr(rd Round) error {
+	return apperr.New(http.StatusConflict, apperr.RoundNotOpen,
+		fmt.Sprintf("XI picks for round %d open at %s.", rd.Number, rd.OpensAt.UTC().Format(time.RFC3339)))
+}
+
 // SaveLineup stores a team's XI for a round. Owners may save their own
-// team's XI until the round locks; admins may also correct a frozen one.
+// team's XI while the round's XI window is open (OpensAt to LocksAt);
+// admins may save at any time, including correcting a frozen one.
 func (s *Service) SaveLineup(ctx context.Context, actor auction.Member, actorID, auctionID, roundID, teamID bson.ObjectID, ids []bson.ObjectID) (Lineup, error) {
 	isAdmin := actor.Role == auction.RoleAdmin
 	if !isAdmin && !(actor.Role == auction.RoleOwner && actor.TeamID != nil && *actor.TeamID == teamID) {
@@ -571,6 +577,9 @@ func (s *Service) SaveLineup(ctx context.Context, actor auction.Member, actorID,
 		frozen := rd.FrozenAt != nil
 		if frozen && !isAdmin {
 			return lockedErr(rd)
+		}
+		if !isAdmin && rd.OpensAt != nil && mongox.Now().Before(*rd.OpensAt) {
+			return notOpenErr(rd)
 		}
 		if frozen {
 			cur, ok, err := s.repo.getLineup(ctx, roundID, teamID)

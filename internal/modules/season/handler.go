@@ -113,13 +113,18 @@ func (h *handler) cron(c *gin.Context) error {
 }
 
 type roundCreateBody struct {
-	Name    string    `json:"name" binding:"required"`
-	LocksAt time.Time `json:"locksAt" binding:"required"`
+	Name    string     `json:"name" binding:"required"`
+	OpensAt *time.Time `json:"opensAt"`
+	LocksAt time.Time  `json:"locksAt" binding:"required"`
 }
 
+// roundUpdateBody: opensAt null leaves it alone; "" is not valid JSON time,
+// so clearing sends clearOpensAt.
 type roundUpdateBody struct {
-	Name    *string    `json:"name"`
-	LocksAt *time.Time `json:"locksAt"`
+	Name         *string    `json:"name"`
+	OpensAt      *time.Time `json:"opensAt"`
+	ClearOpensAt bool       `json:"clearOpensAt"`
+	LocksAt      *time.Time `json:"locksAt"`
 }
 
 type fixtureCreateBody struct {
@@ -224,7 +229,7 @@ func (h *handler) createRound(c *gin.Context) error {
 	if err := httpx.BindJSON(c, &b); err != nil {
 		return err
 	}
-	r, err := h.svc.CreateRound(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), b.Name, b.LocksAt)
+	r, err := h.svc.CreateRound(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), b.Name, b.OpensAt, b.LocksAt)
 	if err != nil {
 		return err
 	}
@@ -241,8 +246,12 @@ func (h *handler) updateRound(c *gin.Context) error {
 	if err := httpx.BindJSON(c, &b); err != nil {
 		return err
 	}
+	opens := b.OpensAt
+	if b.ClearOpensAt {
+		opens = &time.Time{}
+	}
 	r, err := h.svc.UpdateRound(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), id,
-		RoundPatch{Name: b.Name, LocksAt: b.LocksAt})
+		RoundPatch{Name: b.Name, OpensAt: opens, LocksAt: b.LocksAt})
 	if err != nil {
 		return err
 	}

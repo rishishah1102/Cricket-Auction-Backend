@@ -226,6 +226,32 @@ echo "== activity"
 req GET "/auctions/$AID/hub" "" "$TA"
 expect 200 '[.data.activity[] | select(.type == "lineup.saved")] | length >= 3' true
 
+echo "== XI window: owners only between opensAt and locksAt, admins any time"
+req POST "/auctions/$AID/rounds" "{\"name\":\"Week 5\",\"opensAt\":\"$(iso '+19 days')\",\"locksAt\":\"$(iso '+18 days')\"}" "$TA"
+expect 422 .error.fields.opensAt "must be before the XI closes"
+req POST "/auctions/$AID/rounds" "{\"name\":\"Week 5\",\"opensAt\":\"$(iso '+17 days')\",\"locksAt\":\"$(iso '+18 days')\"}" "$TA"
+expect 201 .data.number 5
+[[ "$(jq -r '.data.opensAt' <<<"$LAST_BODY")" != null ]]; check "round reports opensAt" $?
+R5="$(jq -r .data.id <<<"$LAST_BODY")"
+req PUT "/auctions/$AID/rounds/$R5/lineups/$T2" "{\"playerIds\":$XI2P}" "$TO2"
+expect 409 .error.code ROUND_NOT_OPEN
+req PUT "/auctions/$AID/rounds/$R5/lineups/$T2" "{\"playerIds\":$XI2P}" "$TA"
+expect 200 .data.frozen false
+req PATCH "/auctions/$AID/rounds/$R5" "{\"opensAt\":\"$(iso '+19 days')\"}" "$TA"
+expect 422 .error.fields.opensAt "must be before the XI closes"
+req PATCH "/auctions/$AID/rounds/$R5" "{\"locksAt\":\"$(iso '+16 days 23 hours')\"}" "$TA"
+expect 422 .error.fields.locksAt "must be after the XI opens"
+req PATCH "/auctions/$AID/rounds/$R5" "{\"opensAt\":\"$(iso '-1 hour')\"}" "$TA"
+expect 200 .data.number 5
+req PUT "/auctions/$AID/rounds/$R5/lineups/$T2" "{\"playerIds\":$XI2P}" "$TO2"
+expect 200 .data.frozen false
+req PATCH "/auctions/$AID/rounds/$R5" "{\"opensAt\":\"$(iso '+17 days')\"}" "$TA"
+expect 200 .data.number 5
+req PATCH "/auctions/$AID/rounds/$R5" '{"clearOpensAt":true}' "$TA"
+expect 200 .data.opensAt null
+req PUT "/auctions/$AID/rounds/$R5/lineups/$T2" "{\"playerIds\":$XI2P}" "$TO2"
+expect 200 .data.frozen false
+
 echo "== goroutines stay flat"
 G1="$(goroutines_settled)"
 [[ "$G1" -le "$((G0 + 1))" ]]; check "goroutines settled $G0 -> $G1" $?

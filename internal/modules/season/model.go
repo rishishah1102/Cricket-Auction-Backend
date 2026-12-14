@@ -77,12 +77,14 @@ const (
 	FixtureScored    = "scored"
 )
 
-// Round is one gameweek: owners set lineups until LocksAt.
+// Round is one gameweek. Owners set lineups from OpensAt (or straight away
+// when it is unset) until LocksAt; admins may set them at any time.
 type Round struct {
 	ID        bson.ObjectID `bson:"_id,omitempty" json:"id"`
 	AuctionID bson.ObjectID `bson:"auctionId" json:"auctionId"`
 	Number    int           `bson:"number" json:"number"`
 	Name      string        `bson:"name" json:"name"`
+	OpensAt   *time.Time    `bson:"opensAt,omitempty" json:"opensAt"`
 	LocksAt   time.Time     `bson:"locksAt" json:"locksAt"`
 	Status    string        `bson:"status" json:"status"` // stored: open|scored; the API reports the derived value
 	FrozenAt  *time.Time    `bson:"frozenAt,omitempty" json:"frozenAt"`

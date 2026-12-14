@@ -50,6 +50,7 @@ const (
 const (
 	NotFantasy       = "NOT_FANTASY"
 	RoundLocked      = "ROUND_LOCKED"
+	RoundNotOpen     = "ROUND_NOT_OPEN"
 	LineupInvalid    = "LINEUP_INVALID"
 	MatchNotComplete = "MATCH_NOT_COMPLETE"
 	SyncInProgress   = "SYNC_IN_PROGRESS"

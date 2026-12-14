@@ -271,8 +271,17 @@ func viewRound(rd Round, now time.Time, fixtures int) RoundView {
 	return RoundView{Round: rd, Fixtures: fixtures}
 }
 
+// opensMsg checks an XI opening time against the round's lock time.
+func opensMsg(opensAt *time.Time, locksAt time.Time) string {
+	if opensAt != nil && !opensAt.Before(locksAt) {
+		return "must be before the XI closes"
+	}
+	return ""
+}
+
 // CreateRound appends a round; its lock time must be after the previous one.
-func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.ObjectID, name string, locksAt time.Time) (RoundView, error) {
+// opensAt, when set, is when owners may start picking their XI.
+func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.ObjectID, name string, opensAt *time.Time, locksAt time.Time) (RoundView, error) {
 	name = strings.TrimSpace(name)
 	fields := map[string]string{}
 	if !validRoundName(name) {
@@ -280,6 +289,19 @@ func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.Objec
 	}
 	if locksAt.IsZero() {
 		fields["locksAt"] = "is required"
+	}
+	if opensAt != nil {
+		if opensAt.IsZero() {
+			opensAt = nil
+		} else {
+			t := normTime(*opensAt)
+			opensAt = &t
+		}
+	}
+	if !locksAt.IsZero() {
+		if msg := opensMsg(opensAt, normTime(locksAt)); msg != "" {
+			fields["opensAt"] = msg
+		}
 	}
 	if len(fields) > 0 {
 		return RoundView{}, apperr.Validation(fields)
@@ -301,7 +323,7 @@ func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.Objec
 		}
 		now := mongox.Now()
 		rd := Round{
-			ID: bson.NewObjectID(), AuctionID: auctionID, Number: number, Name: name, LocksAt: locksAt,
+			ID: bson.NewObjectID(), AuctionID: auctionID, Number: number, Name: name, OpensAt: opensAt, LocksAt: locksAt,
 			Status: RoundOpen, CreatedAt: now, UpdatedAt: now,
 		}
 		if err := s.repo.insertRound(ctx, rd); err != nil {
@@ -317,6 +339,7 @@ func (s *Service) CreateRound(ctx context.Context, actorID, auctionID bson.Objec
 // RoundPatch holds the optional round fields.
 type RoundPatch struct {
 	Name    *string
+	OpensAt *time.Time // zero time clears it (open straight away)
 	LocksAt *time.Time
 }
 
@@ -353,6 +376,33 @@ func (s *Service) updateRound(ctx context.Context, actorID, auctionID, roundID b
 			} else {
 				set = append(set, bson.E{Key: "locksAt", Value: at})
 			}
+		}
+	}
+	if p.OpensAt != nil {
+		var at *time.Time
+		if !p.OpensAt.IsZero() {
+			t := normTime(*p.OpensAt)
+			at = &t
+		}
+		changed := (at == nil) != (rd.OpensAt == nil) || (at != nil && !at.Equal(*rd.OpensAt))
+		if changed {
+			locks := rd.LocksAt
+			if p.LocksAt != nil && !p.LocksAt.IsZero() {
+				locks = normTime(*p.LocksAt)
+			}
+			if !now.Before(rd.LocksAt) {
+				fields["opensAt"] = "This round is already locked."
+			} else if msg := opensMsg(at, locks); msg != "" {
+				fields["opensAt"] = msg
+			} else if at == nil {
+				set = append(set, bson.E{Key: "opensAt", Value: nil})
+			} else {
+				set = append(set, bson.E{Key: "opensAt", Value: *at})
+			}
+		}
+	} else if p.LocksAt != nil && rd.OpensAt != nil {
+		if msg := opensMsg(rd.OpensAt, normTime(*p.LocksAt)); msg != "" && fields["locksAt"] == "" {
+			fields["locksAt"] = "must be after the XI opens"
 		}
 	}
 	if len(fields) > 0 {
