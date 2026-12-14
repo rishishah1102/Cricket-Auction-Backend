@@ -16,6 +16,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/season/scoring"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/team"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 )
@@ -187,6 +188,57 @@ func (r *repo) playerFacts(ctx context.Context, auctionID bson.ObjectID, ids []b
 
 // ---- recompute ----
 
+// xiSplit is a team's scoring XI and bench for one round.
+type xiSplit struct{ xi, bench []bson.ObjectID }
+
+// roundSplits returns each team's XI and bench for a round: the frozen
+// lineups once the round froze, else the effective XI (current squad
+// members only) with the rest of the squad on the bench.
+func (s *Service) roundSplits(ctx context.Context, auctionID bson.ObjectID, rd Round, teams []team.Team) (map[bson.ObjectID]xiSplit, error) {
+	src := make(map[bson.ObjectID]xiSplit, len(teams))
+	if rd.FrozenAt != nil {
+		ls, err := s.repo.lineupsOfRound(ctx, rd.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range ls {
+			src[l.TeamID] = xiSplit{xi: l.PlayerIDs, bench: l.BenchIDs}
+		}
+		return src, nil
+	}
+	tids := make([]bson.ObjectID, len(teams))
+	for i, t := range teams {
+		tids[i] = t.ID
+	}
+	squads, err := s.squads.SquadsByTeam(ctx, auctionID, tids)
+	if err != nil {
+		return nil, err
+	}
+	docs, err := s.repo.lineupsUpTo(ctx, auctionID, rd.Number)
+	if err != nil {
+		return nil, err
+	}
+	eff := pickEffective(docs, rd.Number)
+	for _, t := range teams {
+		in := idSet(memberIDs(squads[t.ID]))
+		var xi, bench []bson.ObjectID
+		picked := map[bson.ObjectID]bool{}
+		for _, id := range eff[t.ID].ids {
+			if in[id] {
+				xi = append(xi, id)
+				picked[id] = true
+			}
+		}
+		for _, m := range squads[t.ID] {
+			if !picked[m.ID] {
+				bench = append(bench, m.ID)
+			}
+		}
+		src[t.ID] = xiSplit{xi: xi, bench: bench}
+	}
+	return src, nil
+}
+
 // recomputeRound rebuilds every team's score row of a round from the points
 // store. It runs in the caller's transaction and is idempotent.
 func (s *Service) recomputeRound(ctx context.Context, auctionID, roundID bson.ObjectID) error {
@@ -210,43 +262,9 @@ func (s *Service) recomputeRound(ctx context.Context, auctionID, roundID bson.Ob
 		tids[i] = t.ID
 	}
 
-	type split struct{ xi, bench []bson.ObjectID }
-	src := make(map[bson.ObjectID]split, len(teams))
-	if rd.FrozenAt != nil {
-		ls, err := s.repo.lineupsOfRound(ctx, roundID)
-		if err != nil {
-			return err
-		}
-		for _, l := range ls {
-			src[l.TeamID] = split{xi: l.PlayerIDs, bench: l.BenchIDs}
-		}
-	} else {
-		squads, err := s.squads.SquadsByTeam(ctx, auctionID, tids)
-		if err != nil {
-			return err
-		}
-		docs, err := s.repo.lineupsUpTo(ctx, auctionID, rd.Number)
-		if err != nil {
-			return err
-		}
-		eff := pickEffective(docs, rd.Number)
-		for _, t := range teams {
-			in := idSet(memberIDs(squads[t.ID]))
-			var xi, bench []bson.ObjectID
-			picked := map[bson.ObjectID]bool{}
-			for _, id := range eff[t.ID].ids {
-				if in[id] {
-					xi = append(xi, id)
-					picked[id] = true
-				}
-			}
-			for _, m := range squads[t.ID] {
-				if !picked[m.ID] {
-					bench = append(bench, m.ID)
-				}
-			}
-			src[t.ID] = split{xi: xi, bench: bench}
-		}
+	src, err := s.roundSplits(ctx, auctionID, rd, teams)
+	if err != nil {
+		return err
 	}
 
 	now := mongox.Now()

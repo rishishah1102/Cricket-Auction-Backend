@@ -173,6 +173,19 @@ func (h *handler) roundPoints(c *gin.Context) error {
 	return nil
 }
 
+func (h *handler) roundScoreboard(c *gin.Context) error {
+	rid, err := pathID(c, "roundId", "round")
+	if err != nil {
+		return err
+	}
+	sb, err := h.svc.RoundScoreboard(c.Request.Context(), auction.CurrentMember(c), auction.AuctionID(c), rid)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, sb)
+	return nil
+}
+
 func (h *handler) saveLineup(c *gin.Context) error {
 	rid, err := pathID(c, "roundId", "round")
 	if err != nil {
