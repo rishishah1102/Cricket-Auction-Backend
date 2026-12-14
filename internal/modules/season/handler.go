@@ -160,29 +160,31 @@ func (h *handler) listLineups(c *gin.Context) error {
 	return nil
 }
 
-func (h *handler) roundPoints(c *gin.Context) error {
-	rid, err := pathID(c, "roundId", "round")
+func (h *handler) pointsGrid(c *gin.Context) error {
+	opt := func(key string) (*bson.ObjectID, error) {
+		q := c.Query(key)
+		if q == "" {
+			return nil, nil
+		}
+		id, err := bodyID(q, key)
+		if err != nil {
+			return nil, err
+		}
+		return &id, nil
+	}
+	rid, err := opt("roundId")
 	if err != nil {
 		return err
 	}
-	rp, err := h.svc.RoundPoints(c.Request.Context(), auction.CurrentMember(c), auction.AuctionID(c), rid)
+	tid, err := opt("teamId")
 	if err != nil {
 		return err
 	}
-	respond.OK(c, rp)
-	return nil
-}
-
-func (h *handler) roundScoreboard(c *gin.Context) error {
-	rid, err := pathID(c, "roundId", "round")
+	g, err := h.svc.PointsGrid(c.Request.Context(), auction.CurrentMember(c), auction.AuctionID(c), rid, tid)
 	if err != nil {
 		return err
 	}
-	sb, err := h.svc.RoundScoreboard(c.Request.Context(), auction.CurrentMember(c), auction.AuctionID(c), rid)
-	if err != nil {
-		return err
-	}
-	respond.OK(c, sb)
+	respond.OK(c, g)
 	return nil
 }
 

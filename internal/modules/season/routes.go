@@ -49,8 +49,6 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.PATCH("/rounds/:roundId", admin, fantasy, httpx.H(r.h.updateRound))
 	s.DELETE("/rounds/:roundId", admin, fantasy, httpx.H(r.h.deleteRound))
 	s.GET("/rounds/:roundId/lineups", fantasy, httpx.H(r.h.listLineups))
-	s.GET("/rounds/:roundId/points", fantasy, httpx.H(r.h.roundPoints))
-	s.GET("/rounds/:roundId/scoreboard", fantasy, httpx.H(r.h.roundScoreboard))
 	s.PUT("/rounds/:roundId/lineups/:teamId", auction.RequireRole(auction.RoleAdmin, auction.RoleOwner), fantasy, httpx.H(r.h.saveLineup))
 	s.GET("/fixtures", fantasy, httpx.H(r.h.listFixtures))
 	s.POST("/fixtures", admin, fantasy, httpx.H(r.h.createFixture))
@@ -64,4 +62,5 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.GET("/season/status", admin, fantasy, httpx.H(r.h.syncStatus))
 	s.GET("/standings", fantasy, httpx.H(r.h.standings))
 	s.GET("/standings/players", fantasy, httpx.H(r.h.playerStandings))
+	s.GET("/points/players", fantasy, httpx.H(r.h.pointsGrid))
 }
