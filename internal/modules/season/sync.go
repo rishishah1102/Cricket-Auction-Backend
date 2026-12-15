@@ -89,6 +89,7 @@ type dueKind int
 const (
 	dueMatch   dueKind = iota // (a) a scheduled fixture whose match should be over
 	dueRecheck                // (b) the one correction re-check of a scored fixture
+	dueNow                    // (c) an admin's Sync now: any started, unscored fixture, no waiting
 )
 
 func dueFilter(kind dueKind, now time.Time) bson.D {
@@ -101,6 +102,13 @@ func dueFilter(kind dueKind, now time.Time) bson.D {
 		bson.D{{Key: "lease.until", Value: bson.D{{Key: "$lt", Value: now}}}},
 	}}}
 	f := bson.D{{Key: "cricbuzzMatchId", Value: bson.D{{Key: "$gt", Value: 0}}}}
+	if kind == dueNow {
+		// No 3.5 h wait, retry gap or attempt cap: an incomplete card is
+		// cached for 30 min, so pressing again spends no extra calls.
+		f = append(bson.D{{Key: "status", Value: FixtureScheduled}}, f...)
+		f = append(f, bson.E{Key: "startsAt", Value: bson.D{{Key: "$lte", Value: now}}})
+		return append(f, free...)
+	}
 	if kind == dueMatch {
 		f = append(bson.D{{Key: "status", Value: FixtureScheduled}}, f...)
 		f = append(f,
@@ -126,11 +134,15 @@ type candidate struct {
 
 // dueFixtures lists due fixtures (one auction, or every auction when nil),
 // oldest start first.
-func (r *repo) dueFixtures(ctx context.Context, auctionID *bson.ObjectID, now time.Time) ([]candidate, error) {
+func (r *repo) dueFixtures(ctx context.Context, auctionID *bson.ObjectID, now time.Time, admin bool) ([]candidate, error) {
 	ctx, cancel := context.WithTimeout(ctx, opTimeout)
 	defer cancel()
 	var out []candidate
-	for _, kind := range []dueKind{dueMatch, dueRecheck} {
+	kinds := []dueKind{dueMatch, dueRecheck}
+	if admin {
+		kinds[0] = dueNow
+	}
+	for _, kind := range kinds {
 		filter := dueFilter(kind, now)
 		if auctionID != nil {
 			filter = append(bson.D{{Key: "auctionId", Value: *auctionID}}, filter...)
@@ -166,7 +178,7 @@ func (r *repo) dueFixtures(ctx context.Context, auctionID *bson.ObjectID, now ti
 // quota on a match nobody has seen yet; then oldest start first.
 func candBefore(a, b candidate) bool {
 	if a.kind != b.kind {
-		return a.kind == dueMatch
+		return a.kind != dueRecheck
 	}
 	return a.StartsAt.Before(b.StartsAt)
 }
@@ -545,7 +557,7 @@ func (s *Syncer) syncAuction(ctx context.Context, aid bson.ObjectID, trigger str
 		rep.note("Cricbuzz is not set up on this server.")
 		return rep, nil
 	}
-	cands, err := s.svc.repo.dueFixtures(ctx, &aid, mongox.Now())
+	cands, err := s.svc.repo.dueFixtures(ctx, &aid, mongox.Now(), trigger == TriggerAdmin)
 	if err != nil {
 		return rep, internalErr(err)
 	}
@@ -568,7 +580,7 @@ func (s *Syncer) SyncDue(ctx context.Context, trigger string) (Report, error) {
 		rep.note("Cricbuzz is not set up on this server.")
 		return rep, nil
 	}
-	cands, err := s.svc.repo.dueFixtures(rctx, nil, mongox.Now())
+	cands, err := s.svc.repo.dueFixtures(rctx, nil, mongox.Now(), false)
 	if err != nil {
 		return rep, internalErr(err)
 	}
@@ -705,8 +717,11 @@ func (s *Syncer) syncOne(ctx context.Context, c candidate, trigger string, rep *
 		if status == "" {
 			status = "no result yet"
 		}
-		note("in progress: "+status, true, nil)
+		note("in progress: "+status, c.kind != dueNow, nil)
 		rep.Pending++
+		if c.kind == dueNow {
+			rep.note(f.Title + ": not finished yet")
+		}
 		return
 	}
 	if c.kind == dueRecheck && card.Hash == f.ScorecardHash {
