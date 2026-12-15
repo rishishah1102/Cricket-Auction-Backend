@@ -30,5 +30,6 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	s.DELETE("/players/:playerId", admin, httpx.H(r.h.delete))
 	s.POST("/players/import", admin, middleware.RouteBodyLimit(importMaxBytes), httpx.H(r.h.importPlayers))
 	s.GET("/players/import/template", admin, httpx.H(r.h.template))
+	s.POST("/players/cricbuzz", admin, httpx.H(r.h.importCricbuzz))
 	s.POST("/players/:playerId/release", admin, httpx.H(r.h.release))
 }

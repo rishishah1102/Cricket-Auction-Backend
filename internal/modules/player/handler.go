@@ -303,3 +303,18 @@ func (h *handler) template(c *gin.Context) error {
 	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b)
 	return nil
 }
+
+func (h *handler) importCricbuzz(c *gin.Context) error {
+	var body struct {
+		Players []CricbuzzRow `json:"players"`
+	}
+	if err := httpx.BindJSON(c, &body); err != nil {
+		return err
+	}
+	res, err := h.svc.ImportCricbuzz(c.Request.Context(), auth.UserID(c), auction.AuctionID(c), body.Players)
+	if err != nil {
+		return err
+	}
+	respond.OK(c, res)
+	return nil
+}

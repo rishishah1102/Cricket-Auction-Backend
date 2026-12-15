@@ -433,8 +433,19 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 		})
 	}
 
+	if err := s.insertBatch(ctx, auctionID, players); err != nil {
+		return ImportResult{}, err
+	}
+	res.Inserted = len(players)
+	s.record(ctx, auctionID, actorID, activity.TypePlayersImported, bson.M{"count": len(players)})
+	return res, nil
+}
+
+// insertBatch inserts players with the next free numbers in one transaction,
+// retrying when a concurrent insert took a number.
+func (s *Service) insertBatch(ctx context.Context, auctionID bson.ObjectID, players []Player) error {
 	for attempt := 0; ; attempt++ {
-		err = mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
+		err := mongox.WithTx(ctx, s.client, func(ctx context.Context) error {
 			// Counts first: the auction document write lock serialises other inserts.
 			if err := s.auctions.IncCounts(ctx, auctionID, map[string]int{"players": len(players)}); err != nil {
 				return err
@@ -455,15 +466,12 @@ func (s *Service) Import(ctx context.Context, actorID, auctionID bson.ObjectID, 
 			return nil
 		})
 		if err == nil {
-			break
+			return nil
 		}
 		if !mongox.IsDuplicateKey(err) || attempt+1 >= maxCreateTry {
-			return ImportResult{}, apperr.As(err)
+			return apperr.As(err)
 		}
 	}
-	res.Inserted = len(players)
-	s.record(ctx, auctionID, actorID, activity.TypePlayersImported, bson.M{"count": len(players)})
-	return res, nil
 }
 
 // buildTemplate builds the downloadable sheet: bold header, two example rows.

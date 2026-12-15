@@ -43,6 +43,8 @@ func (r *Routes) Register(api *gin.RouterGroup) {
 	}
 	s.GET("/cricbuzz/matches", admin, fantasy, httpx.H(r.h.matches))
 	s.GET("/cricbuzz/usage", admin, fantasy, httpx.H(r.h.usage))
+	s.GET("/cricbuzz/series/:seriesId/squads", admin, fantasy, httpx.H(r.h.seriesSquads))
+	s.GET("/cricbuzz/series/:seriesId/squads/:squadId", admin, fantasy, httpx.H(r.h.squadPlayers))
 
 	s.GET("/rounds", fantasy, httpx.H(r.h.listRounds))
 	s.POST("/rounds", admin, fantasy, httpx.H(r.h.createRound))

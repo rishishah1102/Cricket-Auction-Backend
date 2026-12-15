@@ -213,19 +213,19 @@ func cricbuzzErr(ctx context.Context, meter *Meter, err error) error {
 	switch {
 	case errors.Is(err, cricbuzz.ErrNotConfigured):
 		return apperr.New(http.StatusServiceUnavailable, apperr.NotConfigured,
-			"Cricbuzz is not set up on this server. You can still enter points by hand.").WithCause(err)
+			"Cricbuzz is not set up on this server..").WithCause(err)
 	case errors.Is(err, cricbuzz.ErrMeter):
 		return apperr.Internal(err)
 	case errors.Is(err, cricbuzz.ErrQuota):
-		msg := "Cricbuzz monthly limit reached. You can still enter points by hand."
+		msg := "Cricbuzz monthly limit reached.."
 		if meter == nil {
 			return apperr.New(http.StatusServiceUnavailable, apperr.QuotaExhausted, msg).WithCause(err)
 		}
 		if u, uerr := meter.Usage(ctx); uerr == nil && u.Exhausted {
-			msg = fmt.Sprintf("Cricbuzz has used up its allowance for this month. It resets on %s. You can still enter points by hand.",
+			msg = fmt.Sprintf("Cricbuzz has used up its allowance for this month. It resets on %s..",
 				u.ResetsAt.Format("2 Jan"))
 		} else if uerr == nil {
-			msg = fmt.Sprintf("Cricbuzz monthly limit reached (%d/%d). It resets on %s. You can still enter points by hand.",
+			msg = fmt.Sprintf("Cricbuzz monthly limit reached (%d/%d). It resets on %s..",
 				u.Calls, u.Quota, u.ResetsAt.Format("2 Jan"))
 		}
 		return apperr.New(http.StatusServiceUnavailable, apperr.QuotaExhausted, msg).WithCause(err)

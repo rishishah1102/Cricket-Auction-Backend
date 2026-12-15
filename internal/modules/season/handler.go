@@ -573,3 +573,42 @@ func (h *handler) putMappings(c *gin.Context) error {
 	respond.OK(c, res)
 	return nil
 }
+
+// posID reads a positive integer path parameter.
+func posID(c *gin.Context, name string) (int, error) {
+	n, err := strconv.Atoi(c.Param(name))
+	if err != nil || n <= 0 || n > 1<<30 {
+		return 0, apperr.Validation(map[string]string{name: "must be a positive number"})
+	}
+	return n, nil
+}
+
+func (h *handler) seriesSquads(c *gin.Context) error {
+	sid, err := posID(c, "seriesId")
+	if err != nil {
+		return err
+	}
+	out, err := h.svc.SeriesSquads(c.Request.Context(), sid, c.Query("refresh") == "true")
+	if err != nil {
+		return err
+	}
+	respond.OK(c, out)
+	return nil
+}
+
+func (h *handler) squadPlayers(c *gin.Context) error {
+	sid, err := posID(c, "seriesId")
+	if err != nil {
+		return err
+	}
+	qid, err := posID(c, "squadId")
+	if err != nil {
+		return err
+	}
+	out, err := h.svc.SquadPlayers(c.Request.Context(), auction.AuctionID(c), sid, qid, c.Query("refresh") == "true")
+	if err != nil {
+		return err
+	}
+	respond.OK(c, out)
+	return nil
+}
