@@ -7,12 +7,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/http/respond"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/livekit"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/realtime"
@@ -47,6 +49,7 @@ type MediaDeps struct {
 	DB       *mongo.Database
 	LiveKit  *livekit.Client
 	Users    UserGetter
+	Auctions AuctionGetter
 	Notifier MediaNotifier
 	Log      *zap.Logger
 	// MonthlyMinutes is the per-project monthly budget shown by Usage.
@@ -59,6 +62,7 @@ type MediaService struct {
 	repo  *repo
 	lk    *livekit.Client
 	users UserGetter
+	aucts AuctionGetter
 	note  MediaNotifier
 	log   *zap.Logger
 	limit int // monthly participant-minutes budget per project
@@ -74,10 +78,35 @@ type MediaService struct {
 
 // NewMediaService builds the service.
 func NewMediaService(d MediaDeps) *MediaService {
-	if d.DB == nil || d.Users == nil || d.Notifier == nil || d.Log == nil {
+	if d.DB == nil || d.Users == nil || d.Auctions == nil || d.Notifier == nil || d.Log == nil {
 		panic("live: MediaDeps is missing a required dependency")
 	}
-	return &MediaService{repo: newRepo(d.DB), lk: d.LiveKit, users: d.Users, note: d.Notifier, log: d.Log, limit: d.MonthlyMinutes}
+	return &MediaService{repo: newRepo(d.DB), lk: d.LiveKit, users: d.Users, aucts: d.Auctions, note: d.Notifier, log: d.Log, limit: d.MonthlyMinutes}
+}
+
+// AuctionGetter reads an auction (implemented by auction.Service).
+type AuctionGetter interface {
+	Get(ctx context.Context, id bson.ObjectID) (auction.Auction, error)
+}
+
+var errCallsIPLOnly = apperr.New(http.StatusConflict, apperr.MediaUnavailable,
+	"Audio and video are for IPL auctions only.")
+
+// RequireCalls lets media requests through only for fantasy (IPL) auctions;
+// local auctions have no live audio or video.
+func (s *MediaService) RequireCalls() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		a, err := s.aucts.Get(c.Request.Context(), auction.AuctionID(c))
+		if err != nil {
+			respond.Error(c, err)
+			return
+		}
+		if a.Kind != auction.KindFantasy {
+			respond.Error(c, errCallsIPLOnly)
+			return
+		}
+		c.Next()
+	}
 }
 
 var errMediaUnavailable = apperr.New(http.StatusServiceUnavailable, apperr.MediaUnavailable,

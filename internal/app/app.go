@@ -220,7 +220,7 @@ func Build(ctx context.Context, cfg config.Config, log *zap.Logger) (*http.Serve
 			auctionMod,
 			team.NewRoutes(teamSvc, auctionMod.Scoped),
 			live.NewRoutes(hub, live.NewMediaService(live.MediaDeps{
-				DB: db, LiveKit: lk, Users: userSvc, Notifier: hub, Log: log, MonthlyMinutes: cfg.LiveKitMonthlyMinutes,
+				DB: db, LiveKit: lk, Users: userSvc, Auctions: auctionMod.Service, Notifier: hub, Log: log, MonthlyMinutes: cfg.LiveKitMonthlyMinutes,
 			}), auctionMod.Scoped),
 			player.NewRoutes(playerSvc, auctionMod.Scoped),
 			registration.NewRoutes(client, auctionMod.Service, playerSvc),
