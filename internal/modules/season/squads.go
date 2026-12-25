@@ -57,6 +57,12 @@ type SquadPick struct {
 	BowlingStyle string       `json:"bowlingStyle"`
 	Captain      bool         `json:"captain"`
 	Exists       bool         `json:"exists"`
+	ImageID      int          `json:"imageId"`
+	PhotoURL     string       `json:"photoUrl"`
+	// Country is the player's international team from Cricbuzz ("" when the
+	// lookup failed); Overseas is true for any country but India.
+	Country  string `json:"country"`
+	Overseas bool   `json:"overseas"`
 }
 
 // SquadPlayers is one squad's players.
@@ -98,6 +104,18 @@ func (r *repo) getDoc(ctx context.Context, id string, into any) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+func (r *repo) getDocs(ctx context.Context, ids bson.A) ([]countryDoc, error) {
+	ctx, cancel := context.WithTimeout(ctx, opTimeout)
+	defer cancel()
+	cur, err := r.cache.Find(ctx, bson.D{{Key: "_id", Value: bson.D{{Key: "$in", Value: ids}}}})
+	if err != nil {
+		return nil, err
+	}
+	var out []countryDoc
+	err = cur.All(ctx, &out)
+	return out, err
 }
 
 func (r *repo) putDoc(ctx context.Context, id string, doc any) error {
@@ -151,7 +169,8 @@ func (s *Service) SquadPlayers(ctx context.Context, auctionID bson.ObjectID, ser
 	if err != nil {
 		return SquadPlayers{}, apperr.Internal(err)
 	}
-	cached := ok && !refresh && time.Since(doc.FetchedAt) < squadCacheTTL
+	// Squads cached before image ids were kept are refetched once.
+	cached := ok && !refresh && time.Since(doc.FetchedAt) < squadCacheTTL && hasImageIDs(doc.Players)
 	if !cached {
 		ps, err := s.cb.SquadPlayers(ctx, seriesID, squadID)
 		if err != nil {
@@ -173,15 +192,125 @@ func (s *Service) SquadPlayers(ctx context.Context, auctionID bson.ObjectID, ser
 		}
 		names[strings.ToLower(c.Name)] = true
 	}
+	pids := make([]int, 0, len(doc.Players))
+	for _, p := range doc.Players {
+		pids = append(pids, p.ID)
+	}
+	countries := s.Countries(ctx, pids)
 	out := SquadPlayers{SquadID: squadID, FetchedAt: doc.FetchedAt, Cached: cached, Players: []SquadPick{}}
 	for _, p := range doc.Players {
+		c := countries[p.ID]
 		out.Players = append(out.Players, SquadPick{
 			CricbuzzID: p.ID, Name: p.Name, Role: roleFrom(p.Role), CricbuzzRole: p.Role,
 			BattingStyle: p.BattingStyle, BowlingStyle: p.BowlingStyle, Captain: p.Captain,
-			Exists: ids[p.ID] || names[strings.ToLower(p.Name)],
+			Exists:  ids[p.ID] || names[strings.ToLower(p.Name)],
+			ImageID: p.ImageID, PhotoURL: cricbuzz.PhotoURL(p.ImageID),
+			Country: c, Overseas: IsOverseas(c),
 		})
 	}
 	return out, nil
+}
+
+func hasImageIDs(ps []cricbuzz.SquadPlayer) bool {
+	for _, p := range ps {
+		if p.ImageID > 0 {
+			return true
+		}
+	}
+	return len(ps) == 0
+}
+
+// IsOverseas reports whether a Cricbuzz international team makes a player
+// overseas in the IPL (anyone not from India; unknown is not overseas).
+func IsOverseas(country string) bool {
+	return country != "" && !strings.EqualFold(country, "India")
+}
+
+// A player's country never changes; lookups are kept a year.
+const countryCacheTTL = 365 * 24 * time.Hour
+
+type countryDoc struct {
+	ID        string    `bson:"_id"`
+	Country   string    `bson:"country"`
+	FetchedAt time.Time `bson:"fetchedAt"`
+}
+
+func countryKey(id int) string { return "country:" + strconv.Itoa(id) }
+
+// Countries maps Cricbuzz player ids to their international team, from the
+// cache or the public profile pages (no RapidAPI quota). Players whose page
+// fails are left out; the admin can still set overseas by hand.
+func (s *Service) Countries(ctx context.Context, playerIDs []int) map[int]string {
+	out := map[int]string{}
+	if s.cb == nil || len(playerIDs) == 0 {
+		return out
+	}
+	keys := make(bson.A, 0, len(playerIDs))
+	for _, id := range playerIDs {
+		keys = append(keys, countryKey(id))
+	}
+	if docs, err := s.repo.getDocs(ctx, keys); err == nil {
+		for _, d := range docs {
+			if time.Since(d.FetchedAt) < countryCacheTTL {
+				if id, err := strconv.Atoi(strings.TrimPrefix(d.ID, "country:")); err == nil {
+					out[id] = d.Country
+				}
+			}
+		}
+	}
+	var missing []int
+	for _, id := range playerIDs {
+		if _, ok := out[id]; !ok && id > 0 {
+			missing = append(missing, id)
+		}
+	}
+	if len(missing) == 0 {
+		return out
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	type res struct {
+		id      int
+		country string
+	}
+	jobs, results := make(chan int), make(chan res, len(missing))
+	const workers = 8
+	for range min(workers, len(missing)) {
+		go func() {
+			for id := range jobs {
+				c, err := s.cb.PlayerCountry(ctx, id)
+				if err != nil {
+					c = ""
+				}
+				results <- res{id, c}
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for _, id := range missing {
+			select {
+			case jobs <- id:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	now := mongox.Now()
+	for range missing {
+		var r res
+		select {
+		case r = <-results:
+		case <-ctx.Done():
+			return out
+		}
+		if r.country == "" {
+			continue
+		}
+		out[r.id] = r.country
+		_ = s.repo.putDoc(context.WithoutCancel(ctx), countryKey(r.id), countryDoc{ID: countryKey(r.id), Country: r.country, FetchedAt: now})
+	}
+	return out
 }
 
 // roleFrom maps Cricbuzz's role text to ours.

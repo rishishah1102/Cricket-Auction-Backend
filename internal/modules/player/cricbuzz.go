@@ -11,6 +11,7 @@ import (
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/apperr"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/activity"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/modules/auction"
+	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/cricbuzz"
 	"github.com/rishishah1102/Cricket-Auction-Backend/internal/platform/mongox"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/cricket"
 	"github.com/rishishah1102/Cricket-Auction-Backend/pkg/money"
@@ -30,6 +31,8 @@ type CricbuzzRow struct {
 	BattingStyle string    `json:"battingStyle"`
 	BowlingStyle string    `json:"bowlingStyle"`
 	Overseas     bool      `json:"overseas"`
+	Country      string    `json:"country"`
+	ImageID      int       `json:"imageId"`
 	BasePrice    *money.Cr `json:"basePrice"`
 	Set          string    `json:"set"`
 }
@@ -76,7 +79,7 @@ func (s *Service) ImportCricbuzz(ctx context.Context, actorID, auctionID bson.Ob
 		if r.BasePrice != nil && *r.BasePrice <= 0 {
 			fields[k+".basePrice"] = "must be more than 0"
 		}
-		if len(r.Set) > 40 || len(r.BattingStyle) > 60 || len(r.BowlingStyle) > 60 {
+		if len(r.Set) > 40 || len(strings.TrimSpace(r.Country)) > 60 || r.ImageID < 0 || len(r.BattingStyle) > 60 || len(r.BowlingStyle) > 60 {
 			fields[k] = "has a value that is too long"
 		}
 	}
@@ -115,7 +118,7 @@ func (s *Service) ImportCricbuzz(ctx context.Context, actorID, auctionID bson.Ob
 		}
 		players = append(players, Player{
 			ID: bson.NewObjectID(), AuctionID: auctionID, Name: name, NameLower: lower,
-			Overseas: r.Overseas, Role: role, BattingStyle: strings.TrimSpace(r.BattingStyle),
+			Overseas: r.Overseas, Country: strings.TrimSpace(r.Country), PhotoURL: cricbuzz.PhotoURL(r.ImageID), Role: role, BattingStyle: strings.TrimSpace(r.BattingStyle),
 			BowlingStyle: strings.TrimSpace(r.BowlingStyle), BasePrice: base, Set: strings.TrimSpace(r.Set),
 			RealTeam: strings.ToUpper(strings.TrimSpace(r.RealTeam)), CricbuzzName: name, CricbuzzID: r.CricbuzzID,
 			Source: SourceCricbuzz, Status: StatusUpcoming, Version: 1, CreatedAt: now, UpdatedAt: now,

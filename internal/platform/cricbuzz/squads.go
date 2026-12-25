@@ -25,6 +25,7 @@ type SquadPlayer struct {
 	BattingStyle string `json:"battingStyle" bson:"battingStyle"`
 	BowlingStyle string `json:"bowlingStyle" bson:"bowlingStyle"`
 	Captain      bool   `json:"captain" bson:"captain"`
+	ImageID      int    `json:"imageId" bson:"imageId"`
 }
 
 // Series is a series' name and squads.
@@ -88,6 +89,7 @@ func decodeSquadPlayers(body []byte) ([]SquadPlayer, error) {
 			BattingStyle string  `json:"battingStyle"`
 			BowlingStyle string  `json:"bowlingStyle"`
 			Captain      bool    `json:"captain"`
+			ImageID      flexInt `json:"imageId"`
 			IsHeader     bool    `json:"isHeader"`
 		} `json:"player"`
 	}
@@ -100,7 +102,7 @@ func decodeSquadPlayers(body []byte) ([]SquadPlayer, error) {
 			continue
 		}
 		out = append(out, SquadPlayer{ID: int(p.ID), Name: strings.TrimSpace(p.Name), Role: strings.TrimSpace(p.Role),
-			BattingStyle: strings.TrimSpace(p.BattingStyle), BowlingStyle: strings.TrimSpace(p.BowlingStyle), Captain: p.Captain})
+			BattingStyle: strings.TrimSpace(p.BattingStyle), BowlingStyle: strings.TrimSpace(p.BowlingStyle), Captain: p.Captain, ImageID: int(p.ImageID)})
 	}
 	return out, nil
 }

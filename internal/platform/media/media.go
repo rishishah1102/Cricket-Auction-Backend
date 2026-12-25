@@ -8,7 +8,11 @@ import (
 
 const maxURLLen = 500
 
-// Validator accepts only https image URLs hosted on one configured host.
+// cricbuzzPhotos is the Cricbuzz CDN that imported players' headshots use.
+const cricbuzzPhotos = "static.cricbuzz.com"
+
+// Validator accepts only https image URLs hosted on one configured host (and
+// the Cricbuzz headshot CDN).
 type Validator struct{ host string }
 
 // NewValidator returns a Validator for the given bare host name (e.g. res.cloudinary.com).
@@ -29,7 +33,7 @@ func (v *Validator) Valid(raw string) bool {
 	if err != nil {
 		return false
 	}
-	return u.Scheme == "https" && strings.EqualFold(u.Hostname(), v.host) && u.User == nil && u.Port() == ""
+	return u.Scheme == "https" && (strings.EqualFold(u.Hostname(), v.host) || strings.EqualFold(u.Hostname(), cricbuzzPhotos)) && u.User == nil && u.Port() == ""
 }
 
 // Message is the validation message to report for a rejected URL.
